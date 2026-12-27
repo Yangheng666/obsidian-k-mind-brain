@@ -1,0 +1,43 @@
+{
+  "name": "obsidian-k-mind-brain",
+  "version": "1.0.0",
+  "private": true,
+  "description": "K-Mind-Brain：个人知识区的结构核心（聚焦/全局视图、主父与复用父、相关关系）",
+  "main": "main.js",
+  "license": "MIT",
+  "author": "Yangheng666",
+  "homepage": "https://github.com/Yangheng666/obsidian-k-mind-brain#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Yangheng666/obsidian-k-mind-brain.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Yangheng666/obsidian-k-mind-brain/issues"
+  },
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "bench": "vite-node bench/measure.ts",
+    "test:watch": "vitest",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "keywords": [
+    "obsidian",
+    "obsidian-plugin",
+    "knowledge-management",
+    "k-mind-brain"
+  ],
+  "engines": {
+    "node": ">=20"
+  },
+  "devDependencies": {
+    "@types/node": "22.19.1",
+    "esbuild": "0.25.12",
+    "jsdom": "26.1.0",
+    "obsidian": "1.16.0",
+    "typescript": "5.9.3",
+    "vitest": "3.2.4"
+  }
+}

@@ -1,13 +1,96 @@
-# k-mind-brain
+# K-Mind-Brain
 
-结构核心：个人知识区聚焦/全局视图、主父与复用父、相关关系与 Obsidian 原生集成
+个人知识区的结构核心：在 Obsidian 里用一个视图顺畅浏览、整理 cBrain 式结构。
 
-## 安装到 Obsidian
+- **节点 = 笔记**：「个人知识区」文件夹内的 Markdown 笔记；编辑始终走 Obsidian 原生编辑器，不接管编辑器、不复制笔记。
+- **结构写在属性里**：`kmb_parent`（主父）、`kmb_reuse`（复用父）、`kmb_related`（显式相关）、`kmb_order`（同级排序）、`kmb_type`（素材标记，v1 只保留不提供切换 UI）；`aliases` 用 Obsidian 原生别名。禁用插件后笔记、链接仍可读。
+- **聚焦视图**：父上 / 子下 / 相关左 / 兄弟右；相关下方可显示 Obsidian 原生出链 / 反链辅助层（默认显示、可开关、与显式相关去重）。
+- **全局视图**：以中心为根的两侧树，默认 2 层，可切 3 层 / 全部；固定布局、折叠 / 展开、缩放；底部是未归类托盘。
+- **创建前先搜索复用**：标题输入 + 关系动作：分解（子）/ 总结（父）/ 联系（相关）/ 同级；选择已有节点即复用，否则新建。
+- **拖拽**：拖到节点 = 改主父（旧主父进入复用父）；`Alt/Option` + 拖 = 加复用父；成环拒绝；根笔记不可拖。
+- **问题与修复**：未解析链接、无主父但声称复用父、成环、自引用、重复项、根被写父字段；逐项修复，不静默改写。
 
-```bash
-mkdir -p "<Vault>/.obsidian/plugins/k-mind-brain"
-cp manifest.json main.js styles.css "<Vault>/.obsidian/plugins/k-mind-brain/"
+![聚焦视图](docs/screenshots/focus-learning.png)
+
+![全局视图](docs/screenshots/global-root.png)
+
+## 安装
+
+需要 Obsidian 1.6.6+、桌面端。
+
+把 `manifest.json`、`main.js`、`styles.css` 放进 `<Vault>/.obsidian/plugins/k-mind-brain/`，然后在 Obsidian「设置 → 第三方插件」中启用。`data.json` 是个人配置，不进 Git。
+
+也可以从仓库的 Release 下载三件套（见 GitHub 仓库的 Releases）。
+
+## 使用
+
+1. 打开视图：左侧 ribbon 的 K-Mind-Brain 图标，或命令「K-Mind-Brain: 打开知识区视图（侧栏）」「在主区打开知识区视图」。
+2. 默认知识区文件夹为 `个人知识区`，根笔记默认为 `个人知识区/个人知识区.md`；可在插件设置中修改或一键补建。
+3. 单击节点打开笔记并选中；双击设中心；`Ctrl/Cmd + 单击` 只选中不打开；右键看菜单。
+4. 顶部搜索框按标题 / 别名搜索知识区内全部笔记（含未归类），`Enter` 打开并设为中心。
+5. 标题输入框：`Enter` 执行当前关系动作（默认「分解（子）」），输入时列出已有节点（复用）和「新建」选项。点击动作按钮也会执行该动作。
+6. 命令面板常用动作：设为中心、设为主父…、加为复用父…、断开主父、断开复用父…、断开相关…、重命名、删除、复制链接、切换聚焦 / 全局、问题列表、重建索引。
+
+### 键位（视图聚焦时）
+
+| 键 | 作用 |
+| --- | --- |
+| 方向键 | 按屏幕方位移动选中 |
+| `Enter` | 打开选中的笔记 |
+| `F` | 把选中笔记设为中心 |
+| `F2` | 重命名（走 Obsidian 原生重命名提示） |
+| `Delete` | 删除选中笔记（确认框说明影响面） |
+| `Space` | 全局视图折叠 / 展开选中节点 |
+| `Esc` | 关闭浮层 / 清空搜索 / 取消选中 |
+| `/` | 聚焦搜索框 |
+| `?` | 快捷键帮助 |
+
+输入框内的 `Enter` / 方向键用于候选；输入法组合输入期间不会误触发。完整改键在后续版本。
+
+### 结构字段
+
+```yaml
+---
+kmb_parent: "[[工作记忆]]"     # 主父；根笔记没有
+kmb_reuse:                     # 复用父（额外父）；同一笔记出现在多个父节点下
+  - "[[认知科学]]"
+kmb_related:                   # 显式相关；双向语义，单边存储、索引合并去重
+  - "[[迁移]]"
+kmb_order: 10                  # 可选；数字小在前，缺省按标题自然排序
+kmb_type: material             # 可选；material = 素材；缺省 = 知识（v1 不提供切换 UI）
+aliases:                       # Obsidian 原生别名，用于搜索
+  - 组块
+---
 ```
 
-然后在 Obsidian「设置 → 第三方插件」中启用。
-`data.json` 是个人配置，不进 Git。
+排序与布局规则：主父优先、复用父带标记；同一个笔记可以在多个父节点下出现，知识族谱按主父。
+
+### 删除说明
+
+删除笔记走 Obsidian 的 `FileManager.trashFile`（遵循 Obsidian 的「删除的文件」设置）；系统回收站不可用时自动退回 Obsidian 本地回收站 `.trash`。确认框会先说明受影响的主父子节点与引用清理数量，根笔记不可删除。**如果 Obsidian 设置把删除设为「永久删除」，插件会在确认框中明确警告永久删除；想让删除可恢复，请在 Obsidian 设置 → 文件与链接 → 删除的文件 中改为回收站。**
+
+## 已知范围（v1）
+
+- 只做结构核心：知识 / 素材切换 UI、知识量 kq、颜色等级、软规范提示在 v2。
+- 不做白板、AI、移动端、多知识区、自由画布、完整改键。
+- 全局视图用 DOM 渲染；可见节点 > 800 时提示可能变慢，最大 12,000 个实例后截断并提示（实测见 `开发流程/实施-v1.md` 所在工作区；1 万篇默认 2 层约 326 个节点）。
+- 索引不读正文；Obsidian 原生链接辅助层来自 `metadataCache` 的正文链接。
+
+## 开发
+
+```bash
+npm install
+npm run dev        # watch + 内联 sourcemap
+npm run typecheck
+npm test
+npm run bench      # 合成 1 万篇 / 约 2.5 万条关系的结构核心基准
+npm run build      # 生成 main.js 与 styles.css
+npm run check      # typecheck + test + build
+```
+
+源码结构：
+
+- `src/core/`：纯逻辑（路径、链接、frontmatter 解析、图与问题、结构操作、搜索、布局、Obsidian 原生链接索引）。
+- `src/view/kmb-view.ts`：Obsidian `ItemView`（聚焦 / 全局 / 托盘 / 问题 / 输入与浮层）。
+- `src/main.ts`：插件入口、索引刷新、事件协同、命令、写入。
+- `tests/`：44 个纯逻辑单元测试；`bench/measure.ts`：1 万篇基准。
