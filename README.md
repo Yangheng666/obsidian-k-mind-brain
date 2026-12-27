@@ -20,7 +20,7 @@
 
 把 `manifest.json`、`main.js`、`styles.css` 放进 `<Vault>/.obsidian/plugins/k-mind-brain/`，然后在 Obsidian「设置 → 第三方插件」中启用。`data.json` 是个人配置，不进 Git。
 
-也可以从仓库的 Release 下载三件套（见 GitHub 仓库的 Releases）。
+GitHub 仓库：<https://github.com/Yangheng666/obsidian-k-mind-brain>；后续版本在 Releases 发布。
 
 ## 使用
 
