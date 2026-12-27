@@ -7,18 +7,67 @@
 }
 
 .kmb-view {
+  --kmb-canvas-bg: radial-gradient(130% 110% at 50% 42%, #214866 0%, #17354f 40%, #0a1929 100%);
+  --kmb-edge: rgba(84, 160, 255, 0.82);
+  --kmb-edge-reuse: rgba(128, 190, 255, 0.62);
+  --kmb-edge-related: rgba(108, 214, 255, 0.76);
+  --kmb-edge-sibling: rgba(104, 156, 255, 0.5);
+  --kmb-zone-label: rgba(198, 221, 243, 0.68);
+  --kmb-canvas-muted: rgba(199, 221, 243, 0.74);
+  --kmb-canvas-link: #a6d4ff;
+  --kmb-native-bg: rgba(8, 22, 38, 0.36);
+  --kmb-native-border: rgba(151, 190, 230, 0.3);
+  --kmb-native-text: rgba(205, 224, 244, 0.86);
+  --kmb-selection-ring: rgba(238, 248, 255, 0.96);
+  --kmb-selection-glow: rgba(83, 156, 255, 0.8);
+  --kmb-node-shadow: 0 1px 2px rgba(0, 0, 0, 0.38);
+  --kmb-divider: rgba(151, 190, 224, 0.24);
+  --kmb-scroll: rgba(160, 196, 230, 0.3);
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
   height: 100%;
   min-height: 0;
-  padding: 8px;
+  padding: 6px;
   box-sizing: border-box;
   outline: none;
   color: var(--text-normal);
   font-size: 13px;
   container-type: inline-size;
+}
+
+.theme-light .kmb-view {
+  --kmb-canvas-bg: radial-gradient(120% 100% at 50% 44%, #ffffff 0%, #edf4fc 48%, #dce8f5 100%);
+  --kmb-edge: rgba(45, 106, 220, 0.78);
+  --kmb-edge-reuse: rgba(52, 112, 210, 0.52);
+  --kmb-edge-related: rgba(27, 149, 188, 0.72);
+  --kmb-edge-sibling: rgba(44, 96, 200, 0.45);
+  --kmb-zone-label: rgba(34, 68, 106, 0.66);
+  --kmb-canvas-muted: rgba(38, 66, 96, 0.72);
+  --kmb-canvas-link: #1d5fb3;
+  --kmb-native-bg: rgba(255, 255, 255, 0.5);
+  --kmb-native-border: rgba(36, 78, 120, 0.22);
+  --kmb-native-text: rgba(35, 63, 92, 0.84);
+  --kmb-selection-ring: rgba(17, 70, 143, 0.94);
+  --kmb-selection-glow: rgba(47, 116, 225, 0.42);
+  --kmb-node-shadow: 0 1px 2px rgba(20, 40, 80, 0.22);
+  --kmb-divider: rgba(45, 80, 120, 0.2);
+  --kmb-scroll: rgba(60, 100, 140, 0.35);
+}
+
+.kmb-view [hidden] {
+  display: none !important;
+}
+
+.kmb-top {
+  position: relative;
+  z-index: 30;
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
 }
 
 .kmb-view [hidden] {
@@ -29,15 +78,16 @@
 .kmb-header {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 5px;
   align-items: center;
   flex: 0 0 auto;
+  min-width: 0;
 }
 
 .kmb-search-box {
   position: relative;
-  flex: 1 1 180px;
-  min-width: 140px;
+  flex: 1 1 80px;
+  min-width: 0;
 }
 
 .kmb-input {
@@ -57,15 +107,15 @@
   outline-offset: -1px;
 }
 
-.kmb-search-results,
-.kmb-suggestions {
+.kmb-search-results {
   position: absolute;
   z-index: 40;
+  top: calc(100% + 2px);
+  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
   gap: 1px;
-  left: 0;
-  right: 0;
   max-height: 320px;
   overflow: auto;
   padding: 4px;
@@ -75,16 +125,20 @@
   box-shadow: var(--shadow-s);
 }
 
-.kmb-search-results {
-  top: calc(100% + 2px);
-}
-
 .kmb-suggestions {
-  top: 36px;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-height: 168px;
+  overflow: auto;
+  padding: 2px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-s);
+  background: var(--background-secondary);
 }
 
-.kmb-result-row,
-.kmb-suggestion {
+.kmb-view .kmb-result-row,
+.kmb-view .kmb-suggestion {
   display: flex;
   align-items: center;
   gap: 8px;
@@ -137,7 +191,7 @@
 .kmb-header-actions {
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: 3px;
   flex: 0 0 auto;
 }
 
@@ -159,8 +213,8 @@
 }
 
 .kmb-tool-btn {
-  padding: 3px 9px;
-  min-height: 24px;
+  padding: 3px 7px;
+  min-height: 23px;
   border: 1px solid var(--background-modifier-border);
   border-radius: var(--radius-s);
   background: var(--background-secondary);
@@ -208,25 +262,145 @@
   flex: 1 1 180px;
 }
 
-/* 标题输入 + 关系动作 */
-.kmb-actionbar {
-  position: relative;
+/* 顶部知识族谱 + 新建 / 关联浮层 */
+.kmb-lineage {
   flex: 0 0 auto;
   display: flex;
-  flex-direction: column;
+  align-items: center;
   gap: 4px;
+  min-height: 16px;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow: hidden;
+  white-space: nowrap;
 }
 
-.kmb-action-row {
+.kmb-lineage-sep {
+  flex: 0 0 auto;
+  opacity: 0.55;
+}
+
+.kmb-view .kmb-lineage-item {
+  flex: 0 1 auto;
+  height: auto;
+  min-height: 0;
+  min-width: 0;
+  max-width: 150px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font: inherit;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+button.kmb-lineage-item:hover {
+  color: var(--text-normal);
+  text-decoration: underline;
+}
+
+.kmb-lineage-item.is-current {
+  color: var(--text-normal);
+  font-weight: 600;
+  cursor: default;
+}
+
+.kmb-lineage-more {
+  flex: 0 0 auto;
+  opacity: 0.55;
+}
+
+.kmb-create-panel {
+  position: absolute;
+  z-index: 60;
+  top: calc(100% + 5px);
+  right: 0;
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
+  flex-direction: column;
+  gap: 6px;
+  width: min(318px, 100%);
+  padding: 8px;
+  box-sizing: border-box;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  background: var(--background-primary);
+  box-shadow: var(--shadow-s);
+}
+
+.kmb-create-head {
+  display: flex;
   align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-muted);
+  font-size: 11.5px;
+}
+
+.kmb-create-head-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.kmb-create-f1 {
+  padding: 0 4px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 3px;
+  color: var(--text-faint);
+  font-size: 9.5px;
+  line-height: 1.45;
+}
+
+.kmb-view .kmb-create-close {
+  width: 22px;
+  height: 22px;
+  min-height: 0;
+  padding: 0;
+  box-shadow: none;
+  border: none;
+  border-radius: var(--radius-s);
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 16px;
+  line-height: 20px;
+  cursor: pointer;
+}
+
+.kmb-create-close:hover {
+  background: var(--background-modifier-hover);
+  color: var(--text-normal);
+}
+
+.kmb-view .kmb-add-btn {
+  border-color: transparent;
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+  font-weight: 700;
+  box-shadow: none;
+}
+
+.kmb-view .kmb-add-btn:hover {
+  background: var(--interactive-accent-hover);
+  color: var(--text-on-accent);
+}
+
+.kmb-view .kmb-add-btn.is-active {
+  filter: brightness(1.12);
+}
+
+.kmb-actionbar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
 }
 
 .kmb-action-input {
-  flex: 1 1 160px;
-  min-width: 120px;
+  width: 100%;
 }
 
 .kmb-action-buttons {
@@ -235,13 +409,17 @@
   gap: 4px;
 }
 
-.kmb-action-hint {
-  min-height: 15px;
-  color: var(--text-muted);
+.kmb-action-buttons .kmb-tool-btn {
+  flex: 1 1 auto;
+  padding: 2px 6px;
   font-size: 11.5px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.kmb-action-hint {
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
 }
 
 /* 问题列表 */
@@ -306,80 +484,165 @@
 .kmb-focus-scroll {
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: auto;
-  padding: 2px 2px 10px;
+  padding: 4px;
+  border-radius: 10px;
+  background: var(--kmb-canvas-bg);
+  scrollbar-color: var(--kmb-scroll) transparent;
 }
 
 .kmb-focus {
+  position: relative;
   display: grid;
-  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.15fr) minmax(0, 0.9fr);
+  grid-template-columns: minmax(0, 0.9fr) minmax(0, 1.2fr) minmax(0, 0.9fr);
   grid-template-areas:
     "left top right"
     "left center right"
     "left bottom right";
-  gap: 10px;
-  align-items: start;
+  grid-template-rows: auto auto auto;
+  column-gap: 8px;
+  row-gap: 22px;
+  align-content: center;
+  align-items: center;
+  flex: 1 0 auto;
+  width: 100%;
   max-width: 1100px;
   margin: 0 auto;
-  padding: 4px;
+  padding: 10px 2px;
+  box-sizing: border-box;
+}
+
+.kmb-focus-links {
+  position: absolute;
+  left: 0;
+  top: 0;
+  z-index: 0;
+  overflow: visible;
+  pointer-events: none;
+}
+
+.kmb-focus > :not(.kmb-focus-links) {
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+}
+
+.kmb-focus-edge {
+  fill: none;
+  stroke: var(--kmb-edge);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  vector-effect: non-scaling-stroke;
+  opacity: 0.95;
+}
+
+.kmb-focus-edge.is-reuse {
+  stroke: var(--kmb-edge-reuse);
+  stroke-width: 1.25;
+  stroke-dasharray: 4 4;
+}
+
+.kmb-focus-edge.is-related {
+  stroke: var(--kmb-edge-related);
+  stroke-width: 1.35;
+  opacity: 0.9;
+}
+
+.kmb-focus-edge.is-sibling {
+  stroke: var(--kmb-edge-sibling);
+  stroke-width: 1.25;
+  opacity: 0.85;
+}
+
+.kmb-focus-edge.is-sibling.is-reuse {
+  stroke-dasharray: 4 4;
 }
 
 .kmb-zone {
   min-width: 0;
-  padding: 5px 7px 7px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-  background: var(--background-primary);
+  padding: 0;
+  border: none;
+  background: transparent;
 }
 
 .kmb-zone-left {
   grid-area: left;
+  align-self: center;
 }
 
 .kmb-zone-right {
   grid-area: right;
+  align-self: center;
 }
 
 .kmb-zone-top {
   grid-area: top;
-  justify-self: stretch;
-  max-width: 100%;
+  align-self: end;
+  justify-self: center;
+  width: 100%;
 }
 
 .kmb-zone-bottom {
   grid-area: bottom;
-  justify-self: stretch;
-  max-width: 100%;
+  align-self: start;
+  justify-self: center;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+}
+
+.kmb-zone-bottom > .kmb-zone-list {
+  order: 1;
+}
+
+.kmb-zone-bottom > .kmb-zone-label {
+  order: 2;
+  margin-top: 5px;
+  margin-bottom: 0;
 }
 
 .kmb-zone-label {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  align-items: baseline;
+  gap: 4px;
   margin-bottom: 5px;
-  color: var(--text-muted);
-  font-size: 11px;
-  letter-spacing: 0.04em;
+  color: var(--kmb-zone-label);
+  font-size: 10px;
+  letter-spacing: 0.12em;
+  line-height: 1.2;
 }
 
-.kmb-zone-count {
-  font-variant-numeric: tabular-nums;
-  color: var(--text-faint);
+.kmb-zone-top .kmb-zone-label,
+.kmb-zone-bottom .kmb-zone-label {
+  justify-content: center;
+}
+
+.kmb-zone-left .kmb-zone-label {
+  justify-content: flex-end;
+}
+
+.kmb-zone-right .kmb-zone-label {
+  justify-content: flex-start;
 }
 
 .kmb-zone-list {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
 }
 
 .kmb-zone-left .kmb-zone-list,
 .kmb-zone-right .kmb-zone-list {
   flex-direction: column;
-  align-items: stretch;
+  align-items: flex-end;
+}
+
+.kmb-zone-right .kmb-zone-list {
+  align-items: flex-start;
 }
 
 .kmb-zone .kmb-node {
@@ -388,7 +651,7 @@
 
 .kmb-zone-left .kmb-node,
 .kmb-zone-right .kmb-node {
-  width: 100%;
+  width: auto;
 }
 
 .kmb-zone-top .kmb-zone-list,
@@ -397,8 +660,8 @@
 }
 
 .kmb-zone-empty {
-  color: var(--text-faint);
-  font-size: 12px;
+  color: var(--kmb-canvas-muted);
+  font-size: 11px;
   padding: 1px 0;
 }
 
@@ -408,23 +671,56 @@
   flex-direction: column;
   align-items: center;
   gap: 5px;
-  padding: 6px;
+  max-width: 100%;
+  padding: 2px;
   justify-self: center;
+  align-self: center;
 }
 
-.kmb-center-label {
-  color: var(--text-muted);
+.kmb-center-wrap > .kmb-node {
+  min-height: 27px;
+  padding: 4px 11px;
+  font-size: 13px;
+}
+
+.kmb-focus-hint {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 2px 6px;
+  padding: 6px 6px 0;
+  color: var(--kmb-canvas-muted);
   font-size: 11px;
-  letter-spacing: 0.06em;
+  line-height: 1.4;
+  text-align: center;
 }
 
-.kmb-center-meta {
-  color: var(--text-faint);
-  font-size: 11px;
+.kmb-hint-sep {
+  opacity: 0.55;
 }
 
-/* 节点 */
-.kmb-node {
+.kmb-view .kmb-hint-link {
+  height: auto;
+  min-height: 0;
+  padding: 0 2px;
+  border: none;
+  background: transparent;
+  color: var(--kmb-canvas-link);
+  font: inherit;
+  line-height: inherit;
+  text-decoration: underline;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+.kmb-hint-link:hover {
+  filter: brightness(1.15);
+}
+
+/* 节点：cBrain 式彩色实心卡片 */
+.kmb-view .kmb-node {
+  --kmb-node-bg: #3b5068;
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -432,21 +728,45 @@
   min-height: 24px;
   padding: 3px 8px;
   box-sizing: border-box;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 5px;
-  background: var(--background-primary);
-  color: var(--text-normal);
+  border: none;
+  border-radius: 6px;
+  background: var(--kmb-node-bg);
+  color: #fff;
   font-family: inherit;
   font-size: 12.5px;
+  font-weight: 600;
   line-height: 1.25;
   text-align: left;
   cursor: pointer;
   overflow: hidden;
+  box-shadow: var(--kmb-node-shadow);
+  transition: filter 0.12s ease, box-shadow 0.12s ease;
 }
 
-.kmb-node:hover {
-  border-color: var(--interactive-accent);
-  background: var(--background-modifier-hover);
+.kmb-node.kmb-tone-0 { --kmb-node-bg: #1f7a58; }
+.kmb-node.kmb-tone-1 { --kmb-node-bg: #0f7485; }
+.kmb-node.kmb-tone-2 { --kmb-node-bg: #275fbe; }
+.kmb-node.kmb-tone-3 { --kmb-node-bg: #4b52b3; }
+.kmb-node.kmb-tone-4 { --kmb-node-bg: #6b3fae; }
+.kmb-node.kmb-tone-5 { --kmb-node-bg: #943b80; }
+.kmb-node.kmb-tone-6 { --kmb-node-bg: #98541f; }
+.kmb-node.kmb-tone-7 { --kmb-node-bg: #a13d68; }
+.kmb-node.kmb-tone-root { --kmb-node-bg: #9a6714; }
+
+.kmb-view .kmb-node:hover {
+  background: var(--kmb-node-bg);
+  color: #fff;
+  filter: brightness(1.12);
+}
+
+.kmb-view .kmb-node.is-native:hover {
+  background: var(--kmb-native-bg);
+  color: var(--kmb-native-text);
+}
+
+.kmb-view .kmb-node.is-unresolved:hover {
+  background: transparent;
+  color: var(--kmb-native-text);
 }
 
 .kmb-node-title {
@@ -461,52 +781,60 @@
 .kmb-badge {
   flex: 0 0 auto;
   padding: 0 4px;
-  border-radius: 3px;
-  background: var(--background-modifier-border);
-  color: var(--text-muted);
-  font-size: 10px;
-  line-height: 1.5;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.24);
+  color: rgba(255, 255, 255, 0.86);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.55;
+  letter-spacing: 0.02em;
+}
+
+.kmb-node.is-root {
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.38), var(--kmb-node-shadow);
 }
 
 .kmb-node.is-center,
 .kmb-node.is-current-center {
-  border-color: var(--interactive-accent);
-  box-shadow: inset 0 0 0 1px var(--interactive-accent);
-  font-weight: 600;
+  box-shadow: 0 0 0 1.5px rgba(255, 255, 255, 0.72), 0 0 16px var(--kmb-selection-glow);
+  font-weight: 700;
 }
 
 .kmb-node.is-selected {
-  background: var(--interactive-accent);
-  border-color: var(--interactive-accent);
-  color: var(--text-on-accent);
+  z-index: 3;
+  color: #fff;
+  box-shadow: 0 0 0 2px var(--kmb-selection-ring), 0 0 16px var(--kmb-selection-glow);
+  filter: brightness(1.12);
 }
 
 .kmb-node.is-selected .kmb-badge {
-  background: rgba(255, 255, 255, 0.22);
-  color: inherit;
+  background: rgba(0, 0, 0, 0.34);
+  color: #fff;
 }
 
-.kmb-node.is-root {
-  border-width: 1.5px;
+.kmb-node.is-native {
+  border: 1px solid var(--kmb-native-border);
+  background: var(--kmb-native-bg);
+  color: var(--kmb-native-text);
+  box-shadow: none;
+  font-weight: 500;
 }
 
 .kmb-node.is-external {
   border-style: dashed;
-  color: var(--text-muted);
-}
-
-.kmb-node.is-native {
-  background: transparent;
 }
 
 .kmb-node.is-unresolved {
-  border-style: dotted;
-  color: var(--text-faint);
+  border: 1px dashed var(--kmb-native-border);
+  background: transparent;
+  color: var(--kmb-native-text);
+  box-shadow: none;
+  font-weight: 500;
   cursor: default;
 }
 
 .kmb-node.has-issues {
-  border-color: var(--text-warning, #d9a441);
+  box-shadow: 0 0 0 1.5px var(--text-warning, #d9a441), var(--kmb-node-shadow);
 }
 
 .kmb-node.is-dragging {
@@ -524,14 +852,14 @@
 
 .kmb-issue-dot {
   flex: 0 0 auto;
-  width: 14px;
-  height: 14px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
   background: var(--text-warning, #d9a441);
   color: #1e1e1e;
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 700;
-  line-height: 14px;
+  line-height: 13px;
   text-align: center;
 }
 
@@ -549,43 +877,86 @@
   background: var(--background-modifier-hover);
 }
 
-/* Obsidian 链接辅助层 */
+.kmb-focus-scroll .kmb-more-btn {
+  border-color: var(--kmb-native-border);
+  background: var(--kmb-native-bg);
+  color: var(--kmb-canvas-muted);
+  font-size: 10px;
+  line-height: 1.6;
+}
+
+.kmb-focus-scroll .kmb-more-btn:hover {
+  filter: brightness(1.15);
+  background: var(--kmb-native-bg);
+}
+
+/* Obsidian 链接辅助层（弱化的正文链接，不属于地图连线） */
 .kmb-obsidian-links {
-  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+  width: 100%;
+  max-width: 210px;
+  margin-top: 10px;
   padding-top: 6px;
-  border-top: 1px dashed var(--background-modifier-border);
+  border-top: 1px dashed var(--kmb-divider);
+  color: var(--kmb-canvas-muted);
 }
 
 .kmb-obsidian-header {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 6px;
+  justify-content: flex-end;
+  gap: 2px 5px;
+  width: 100%;
 }
 
 .kmb-obsidian-title {
-  color: var(--text-muted);
-  font-size: 11px;
+  color: var(--kmb-canvas-muted);
+  font-size: 10px;
   letter-spacing: 0.04em;
+  opacity: 0.86;
 }
 
-.kmb-link-toggle {
+.kmb-view .kmb-link-toggle {
+  height: auto;
+  min-height: 0;
   padding: 0 6px;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: 10px;
+  border: 1px solid var(--kmb-native-border);
+  border-radius: 999px;
   background: transparent;
-  color: var(--text-muted);
-  font-size: 10.5px;
+  color: var(--kmb-canvas-muted);
+  font-size: 10px;
+  line-height: 1.5;
+  box-shadow: none;
   cursor: pointer;
 }
 
 .kmb-link-toggle.is-on {
-  color: var(--text-normal);
+  color: var(--kmb-canvas-muted);
 }
 
 .kmb-obsidian-subtitle {
-  margin: 5px 0 2px;
-  color: var(--text-faint);
+  width: 100%;
+  margin: 1px 0 0;
+  color: var(--kmb-canvas-muted);
+  font-size: 10px;
+  text-align: right;
+  opacity: 0.72;
+}
+
+.kmb-obsidian-links .kmb-zone-list {
+  width: 100%;
+  align-items: flex-end;
+  gap: 3px;
+}
+
+.kmb-obsidian-links .kmb-node {
+  min-height: 21px;
+  max-width: 100%;
+  padding: 2px 6px;
   font-size: 11px;
 }
 
@@ -595,7 +966,8 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 5px;
+  padding: 0 2px;
 }
 
 .kmb-global-count {
@@ -613,9 +985,10 @@
   flex: 1 1 auto;
   min-height: 0;
   overflow: auto;
-  border: 1px solid var(--background-modifier-border);
-  border-radius: var(--radius-m);
-  background: var(--background-primary);
+  border: none;
+  border-radius: 10px;
+  background: var(--kmb-canvas-bg);
+  scrollbar-color: var(--kmb-scroll) transparent;
 }
 
 .kmb-global-zoom-wrap {
@@ -636,12 +1009,15 @@
 
 .kmb-edge {
   fill: none;
-  stroke: var(--background-modifier-border);
-  stroke-width: 1.2;
+  stroke: var(--kmb-edge);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  opacity: 0.92;
 }
 
 .kmb-edge.is-reuse {
-  stroke-dasharray: 3 3;
+  stroke: var(--kmb-edge-reuse);
+  stroke-dasharray: 4 4;
 }
 
 .kmb-global-node {
@@ -655,22 +1031,28 @@
   padding: 2px 8px;
 }
 
-.kmb-node-marker {
+.kmb-view .kmb-node-marker {
   position: absolute;
   top: 50%;
   z-index: 2;
   width: 16px;
   height: 16px;
+  min-height: 0;
   padding: 0;
-  border: 1px solid var(--interactive-accent);
+  box-shadow: none;
+  border: 1px solid var(--kmb-edge);
   border-radius: 50%;
-  background: var(--background-primary);
-  color: var(--interactive-accent);
+  background: var(--kmb-native-bg);
+  color: var(--kmb-canvas-link);
   font-size: 11px;
   line-height: 13px;
   text-align: center;
   cursor: pointer;
   transform: translateY(-50%);
+}
+
+.kmb-node-marker:hover {
+  filter: brightness(1.2);
 }
 
 .kmb-node-marker.is-limit {
@@ -851,51 +1233,163 @@
 }
 
 
-/* 窄侧栏自适应：保持四个方位，但压缩间距与字号，避免横向滚动 */
-@container (max-width: 480px) {
+/* 窄侧栏自适应：保持地图结构与连线，仅收紧字号 / 间距，不出现横向滚动 */
+@container (max-width: 360px) {
   .kmb-view {
-    padding: 5px;
     gap: 4px;
+    padding: 5px;
+  }
+
+  .kmb-search-input {
+    padding: 4px 6px;
+    font-size: 12px;
+  }
+
+  .kmb-tool-btn {
+    min-height: 22px;
+    padding: 2px 6px;
+    font-size: 11.5px;
   }
 
   .kmb-focus {
-    gap: 5px;
-    padding: 0;
-    grid-template-columns: minmax(0, 0.85fr) minmax(0, 1.15fr) minmax(0, 0.85fr);
-  }
-
-  .kmb-zone {
-    padding: 3px 4px 5px;
+    column-gap: 6px;
+    row-gap: 14px;
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr) minmax(0, 0.8fr);
+    padding: 8px 2px;
   }
 
   .kmb-zone-label {
-    font-size: 10px;
     margin-bottom: 3px;
+    font-size: 9px;
+    letter-spacing: 0.08em;
+  }
+
+  .kmb-zone-list {
+    gap: 4px;
   }
 
   .kmb-node {
     min-height: 22px;
-    padding: 2px 5px;
     gap: 3px;
+    padding: 2px 5px;
     font-size: 11.5px;
   }
 
-  .kmb-badge {
-    font-size: 9px;
-    padding: 0 2px;
-  }
-
-  .kmb-center-meta,
-  .kmb-action-hint {
+  .kmb-focus .kmb-badge {
     display: none;
   }
 
-  .kmb-center-wrap {
-    padding: 2px;
+  .kmb-center-wrap > .kmb-node {
+    min-height: 25px;
+    padding: 3px 8px;
+    font-size: 12px;
   }
 
-  .kmb-tool-btn {
+  .kmb-obsidian-title,
+  .kmb-obsidian-subtitle,
+  .kmb-link-toggle {
+    font-size: 9.5px;
+  }
+
+  .kmb-obsidian-links .kmb-node {
+    min-height: 20px;
+    padding: 1px 5px;
+    font-size: 10.5px;
+  }
+
+  .kmb-focus-hint {
+    padding: 4px 4px 0;
+    font-size: 10.5px;
+  }
+
+  .kmb-lineage {
+    gap: 3px;
+    font-size: 10px;
+  }
+
+  .kmb-lineage-item {
+    max-width: 96px;
+  }
+
+  .kmb-action-buttons .kmb-tool-btn {
+    padding: 2px 5px;
+    font-size: 11px;
+  }
+
+  .kmb-create-panel {
+    width: 100%;
+    padding: 6px;
+  }
+
+  .kmb-global-node .kmb-node {
     padding: 2px 6px;
     font-size: 11.5px;
+  }
+
+  .kmb-obsidian-links {
+    max-width: 100%;
+  }
+}
+
+/* 宽侧栏：cBrain 式更大字号与更舒展的连线间距 */
+@container (min-width: 560px) {
+  .kmb-lineage {
+    font-size: 11.5px;
+  }
+
+  .kmb-focus {
+    column-gap: 14px;
+    row-gap: 34px;
+    padding: 12px 4px;
+  }
+
+  .kmb-focus .kmb-node {
+    min-height: 27px;
+    gap: 5px;
+    padding: 4px 10px;
+    font-size: 13.5px;
+  }
+
+  .kmb-focus .kmb-badge {
+    padding: 0 5px;
+    font-size: 10.5px;
+  }
+
+  .kmb-focus .kmb-zone-label {
+    margin-bottom: 7px;
+    font-size: 10.5px;
+    letter-spacing: 0.14em;
+  }
+
+  .kmb-focus .kmb-zone > .kmb-zone-list {
+    gap: 8px;
+  }
+
+  .kmb-focus .kmb-zone-bottom > .kmb-zone-label {
+    margin-top: 7px;
+    margin-bottom: 0;
+  }
+
+  .kmb-center-wrap > .kmb-node {
+    min-height: 32px;
+    padding: 5px 14px;
+    font-size: 14.5px;
+  }
+
+  .kmb-obsidian-links {
+    margin-top: 12px;
+    padding-top: 8px;
+  }
+
+  .kmb-obsidian-links .kmb-node {
+    min-height: 23px;
+    padding: 2px 7px;
+    font-size: 11.5px;
+  }
+
+  .kmb-obsidian-title,
+  .kmb-obsidian-subtitle,
+  .kmb-link-toggle {
+    font-size: 10.5px;
   }
 }

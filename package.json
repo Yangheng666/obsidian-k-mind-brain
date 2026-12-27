@@ -1,6 +1,6 @@
 {
   "name": "obsidian-k-mind-brain",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "description": "K-Mind-Brain：个人知识区的结构核心（聚焦/全局视图、主父与复用父、相关关系）",
   "main": "main.js",

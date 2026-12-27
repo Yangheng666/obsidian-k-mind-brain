@@ -21,6 +21,7 @@ import {
   type RelationAction,
 } from "../core/operations";
 import type KMindBrainPlugin from "../main";
+import { branchToneIndex, primaryLineage } from "../core/visual";
 import type { TargetPickerOptions } from "../types";
 
 const ACTION_LABEL: Record<RelationAction, string> = {
@@ -111,6 +112,16 @@ export class KMBView extends ItemView {
   private expandedAreas = new Set<string>();
   private draggingPath: string | null = null;
 
+  private addButton!: HTMLButtonElement;
+  private createPanelEl!: HTMLElement;
+  private createPanelOpen = false;
+  private lineageEl!: HTMLElement;
+  private focusStageEl: HTMLElement | null = null;
+  private focusSvgEl: SVGSVGElement | null = null;
+  private focusCenterPath = "";
+  private focusResizeObserver: ResizeObserver | null = null;
+  private focusEdgesFrame: number | null = null;
+
   private picker: PickerState | null = null;
 
   private trayDisplayLimit = 200;
@@ -146,6 +157,8 @@ export class KMBView extends ItemView {
     if (this.refreshFrame !== null) window.cancelAnimationFrame(this.refreshFrame);
     this.refreshFrame = null;
     this.refreshScheduled = false;
+    this.closeCreatePanel();
+    this.disposeFocusEdges();
     this.contentEl.replaceChildren();
   }
 
@@ -193,21 +206,24 @@ export class KMBView extends ItemView {
     helpBtn.type = "button";
     helpBtn.title = "快捷键帮助";
     helpBtn.addEventListener("click", () => this.plugin.showHelp());
-    headerActions.append(modeGroup, this.problemsBtn, helpBtn);
+    this.addButton = el("button", "kmb-tool-btn kmb-add-btn", "＋");
+    this.addButton.type = "button";
+    this.addButton.title = "新建 / 关联（F1）";
+    this.addButton.setAttribute("aria-label", "新建 / 关联");
+    this.addButton.addEventListener("click", () => this.toggleCreatePanel());
+    headerActions.append(modeGroup, this.addButton, this.problemsBtn, helpBtn);
     header.append(searchBox, headerActions);
-    this.rootEl.append(header);
 
     // 状态横幅（知识区 / 根笔记缺失、加载中等）
     this.bannerEl = el("div", "kmb-banner");
     this.bannerEl.hidden = true;
     this.rootEl.append(this.bannerEl);
 
-    // 标题输入 + 关系动作
+    // 标题输入 + 关系动作：收进右上角 ＋ / F1 的浮层
     const actionBar = el("div", "kmb-actionbar");
-    const actionRow = el("div", "kmb-action-row");
     this.actionInput = el("input", "kmb-input kmb-action-input");
     this.actionInput.type = "text";
-    this.actionInput.placeholder = "输入标题，Enter 分解为子节点…";
+    this.actionInput.placeholder = "输入标题… Enter 执行当前动作";
     this.actionInput.autocomplete = "off";
     this.actionInput.spellcheck = false;
     const buttonsEl = el("div", "kmb-action-buttons");
@@ -222,12 +238,31 @@ export class KMBView extends ItemView {
       this.actionButtons.push(button);
       buttonsEl.append(button);
     }
-    actionRow.append(this.actionInput, buttonsEl);
     this.actionSuggestionsEl = el("div", "kmb-suggestions");
     this.actionSuggestionsEl.hidden = true;
     this.actionHintEl = el("div", "kmb-action-hint", "");
-    actionBar.append(actionRow, this.actionSuggestionsEl, this.actionHintEl);
-    this.rootEl.append(actionBar);
+    actionBar.append(this.actionInput, this.actionSuggestionsEl, buttonsEl, this.actionHintEl);
+
+    this.createPanelEl = el("div", "kmb-create-panel");
+    this.createPanelEl.hidden = true;
+    const panelHead = el("div", "kmb-create-head");
+    const panelTitle = el("span", "kmb-create-head-title");
+    panelTitle.append(el("span", "kmb-create-title", "新建 / 关联"), el("span", "kmb-create-f1", "F1"));
+    panelHead.append(panelTitle);
+    const panelClose = el("button", "kmb-create-close", "×");
+    panelClose.type = "button";
+    panelClose.title = "关闭（Esc）";
+    panelClose.addEventListener("click", () => this.closeCreatePanel());
+    panelHead.append(panelClose);
+    this.createPanelEl.append(panelHead, actionBar);
+
+    const top = el("div", "kmb-top");
+    top.append(header, this.createPanelEl);
+    this.rootEl.insertBefore(top, this.bannerEl);
+
+    this.lineageEl = el("div", "kmb-lineage");
+    this.lineageEl.hidden = true;
+    this.rootEl.insertBefore(this.lineageEl, this.bannerEl);
 
     // 问题列表
     this.problemsPanelEl = el("div", "kmb-problems");
@@ -266,6 +301,7 @@ export class KMBView extends ItemView {
       this.runSearch();
     });
     this.registerDomEvent(this.searchInput, "focus", () => {
+      this.closeCreatePanel();
       if (this.searchQuery.trim().length > 0) this.runSearch();
     });
     this.registerDomEvent(this.searchInput, "blur", () => {
@@ -300,6 +336,21 @@ export class KMBView extends ItemView {
       if (event.target === this.pickerEl) this.closePicker();
     });
 
+    this.registerDomEvent(
+      document,
+      "pointerdown",
+      (event) => {
+        if (!this.createPanelOpen) return;
+        const target = event.target as Node | null;
+        if (!target) return;
+        if (this.createPanelEl.contains(target) || this.addButton.contains(target)) return;
+        this.closeCreatePanel();
+      },
+      true
+    );
+
+    // Obsidian 会在 window 捕获阶段拦下 F1（帮助）；窗口级捕获仍能收到，先于插件视图判断焦点。
+    this.registerDomEvent(window, "keydown", (event) => this.onWindowKeydown(event as KeyboardEvent), true);
     this.registerDomEvent(this.rootEl, "keydown", (event) => this.onKeydown(event as KeyboardEvent));
     this.registerDomEvent(this.rootEl, "mousedown", (event) => {
       const target = event.target as HTMLElement | null;
@@ -338,6 +389,7 @@ export class KMBView extends ItemView {
 
     this.renderBanner();
     this.renderHeaderState();
+    this.renderLineage(centerPath);
     this.refreshActionSuggestions(true);
     this.renderActionState();
     this.renderProblemsPanel();
@@ -408,6 +460,74 @@ export class KMBView extends ItemView {
     this.problemsBtn.classList.toggle("is-active", this.plugin.data.ui.problemsOpen);
   }
 
+  private renderLineage(centerPath: string): void {
+    const container = this.lineageEl;
+    if (!container) return;
+    container.replaceChildren();
+    if (!centerPath) {
+      container.hidden = true;
+      container.removeAttribute("title");
+      return;
+    }
+    const chain = primaryLineage(this.plugin.graph, centerPath);
+    if (chain.length === 0) {
+      container.hidden = true;
+      container.removeAttribute("title");
+      return;
+    }
+    container.hidden = false;
+    const titles = chain.map((path) => this.plugin.titleOfPath(path));
+    container.title = `知识族谱：${titles.join(" / ")}`;
+    const display: (string | null)[] =
+      chain.length <= 4
+        ? chain
+        : [chain[0], null, chain[chain.length - 2], chain[chain.length - 1]];
+    display.forEach((path, index) => {
+      if (index > 0) container.append(el("span", "kmb-lineage-sep", "›"));
+      if (path === null) {
+        container.append(el("span", "kmb-lineage-more", "…"));
+        return;
+      }
+      const title = this.plugin.titleOfPath(path);
+      if (index === display.length - 1) {
+        const current = el("span", "kmb-lineage-item is-current", title);
+        current.title = `${title}\n${path}`;
+        container.append(current);
+      } else {
+        const button = el("button", "kmb-lineage-item", title);
+        button.type = "button";
+        button.title = `设为中心：${title}\n${path}`;
+        button.addEventListener("click", () => this.plugin.setCenter(path));
+        container.append(button);
+      }
+    });
+  }
+
+  private openCreatePanel(): void {
+    if (!this.createPanelEl) return;
+    this.createPanelOpen = true;
+    this.createPanelEl.hidden = false;
+    this.addButton?.classList.add("is-active");
+    this.actionSuggestionsEl.hidden = true;
+    this.searchResultsEl.hidden = true;
+    this.actionInput.focus();
+    this.actionInput.select();
+    this.renderActionState();
+  }
+
+  private closeCreatePanel(): void {
+    this.createPanelOpen = false;
+    if (this.createPanelEl) this.createPanelEl.hidden = true;
+    this.addButton?.classList.remove("is-active");
+    if (this.actionSuggestionsEl) this.actionSuggestionsEl.hidden = true;
+    if (this.actionInput && document.activeElement === this.actionInput) this.actionInput.blur();
+  }
+
+  private toggleCreatePanel(): void {
+    if (this.createPanelOpen) this.closeCreatePanel();
+    else this.openCreatePanel();
+  }
+
   private renderProblemsPanel(): void {
     const panel = this.problemsPanelEl;
     panel.replaceChildren();
@@ -452,6 +572,7 @@ export class KMBView extends ItemView {
 
   focusSearch(): void {
     if (!this.searchInput) return;
+    this.closeCreatePanel();
     this.searchInput.focus();
     this.searchInput.select();
     if (this.searchQuery.trim()) this.runSearch();
@@ -687,6 +808,7 @@ export class KMBView extends ItemView {
         this.renderActionState();
       } else {
         this.actionInput.blur();
+        this.closeCreatePanel();
         this.rootEl.focus();
       }
     }
@@ -713,6 +835,8 @@ export class KMBView extends ItemView {
       this.actionSuggestions = [];
       this.actionHighlight = 0;
       this.renderActionState();
+      this.closeCreatePanel();
+      this.rootEl.focus();
     }
   }
 
@@ -735,6 +859,7 @@ export class KMBView extends ItemView {
     const mode = this.plugin.data.ui.mode;
     const previousScroll = this.captureScroll();
     const sameView = mode === this.lastRenderedMode && centerPath === this.lastRenderedCenter;
+    this.disposeFocusEdges();
     this.bodyEl.replaceChildren();
     this.lastLayout = null;
     if (mode === "focus") {
@@ -752,9 +877,25 @@ export class KMBView extends ItemView {
       } else if (mode === "global") {
         this.scrollToCenter();
       } else {
-        this.applyScroll({ top: 0, left: 0 });
+        this.scrollFocusToCenter();
       }
     });
+  }
+
+  private scrollFocusToCenter(): void {
+    const scrollEl = this.bodyEl.querySelector<HTMLElement>(".kmb-focus-scroll");
+    if (!scrollEl) return;
+    const centerEl = scrollEl.querySelector<HTMLElement>(".kmb-center-wrap > .kmb-node");
+    if (!centerEl) {
+      this.applyScroll({ top: 0, left: 0 });
+      return;
+    }
+    const scrollRect = scrollEl.getBoundingClientRect();
+    const centerRect = centerEl.getBoundingClientRect();
+    const delta = centerRect.top + centerRect.height / 2 - (scrollRect.top + scrollRect.height / 2);
+    const maxTop = Math.max(0, scrollEl.scrollHeight - scrollEl.clientHeight);
+    scrollEl.scrollTop = Math.max(0, Math.min(scrollEl.scrollTop + delta, maxTop));
+    scrollEl.scrollLeft = 0;
   }
 
   private buildEmptyState(title: string, text: string): HTMLElement {
@@ -781,6 +922,27 @@ export class KMBView extends ItemView {
     const limit = this.plugin.data.settings.areaLimit;
     const grid = el("div", "kmb-focus");
 
+    const noStructure =
+      model.parents.length === 0 &&
+      model.children.length === 0 &&
+      model.related.length === 0 &&
+      model.siblings.length === 0;
+    if (noStructure) {
+      const uncat = graph.getUncategorized().filter((item) => item.path !== centerPath).length;
+      const hint = el("div", "kmb-focus-hint");
+      hint.append(el("span", "kmb-hint-text", "还没有结构连接"));
+      if (uncat > 0) {
+        hint.append(el("span", "kmb-hint-sep", "·"));
+        hint.append(el("span", "kmb-hint-text", `全局视图有 ${uncat} 篇未归类`));
+      }
+      hint.append(el("span", "kmb-hint-sep", "·"));
+      const goGlobal = el("button", "kmb-hint-link", "去全局整理");
+      goGlobal.type = "button";
+      goGlobal.addEventListener("click", () => this.plugin.switchMode("global"));
+      hint.append(goGlobal);
+      scrollEl.append(hint);
+    }
+
     const left = el("section", "kmb-zone kmb-zone-left");
     left.dataset.zone = "related";
     const top = el("section", "kmb-zone kmb-zone-top");
@@ -798,10 +960,9 @@ export class KMBView extends ItemView {
       centerPath,
       model.parents.map((edge) => ({
         path: edge.path,
-        badge: edge.via === "primary" ? "主父" : "复用",
+        badge: edge.via === "primary" ? undefined : "复用",
         tooltip: edge.via === "primary" ? "主父" : "复用父",
       })),
-      "—",
       limit
     );
     // 子
@@ -815,7 +976,6 @@ export class KMBView extends ItemView {
         badge: edge.via === "reuse" ? "复用" : undefined,
         tooltip: edge.via === "reuse" ? "复用子（主父在别处）" : "子节点",
       })),
-      "—",
       limit
     );
     // 兄弟
@@ -829,7 +989,6 @@ export class KMBView extends ItemView {
         badge: edge.via === "reuse" ? "复用" : undefined,
         tooltip: edge.via === "reuse" ? "主父的复用子" : "同级",
       })),
-      model.center && graph.getPrimaryParent(centerPath) === null ? "没有主父" : "—",
       limit
     );
     // 相关
@@ -852,24 +1011,30 @@ export class KMBView extends ItemView {
           tooltip: `相关来源：${sourceText || "未知"}`,
         };
       }),
-      "—",
       limit
     );
     this.appendObsidianLinksGroup(left, centerPath, limit);
 
     // 中心
     const centerWrap = el("div", "kmb-center-wrap");
-    centerWrap.append(el("div", "kmb-center-label", "中心"));
     centerWrap.append(this.createNodeButton(centerPath, { isCenter: true, draggable: centerPath !== graph.getRootPath() }));
-    const meta = el(
-      "div",
-      "kmb-center-meta",
-      `父 ${model.parents.length} · 子 ${model.children.length} · 相关 ${model.related.length} · 兄弟 ${model.siblings.length}`
-    );
-    centerWrap.append(meta);
 
     grid.append(left, top, centerWrap, right, bottom);
     scrollEl.append(grid);
+
+    this.focusStageEl = grid;
+    this.focusCenterPath = centerPath;
+    this.focusSvgEl = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    this.focusSvgEl.classList.add("kmb-focus-links");
+    this.focusSvgEl.setAttribute("aria-hidden", "true");
+    this.focusSvgEl.setAttribute("width", "0");
+    this.focusSvgEl.setAttribute("height", "0");
+    grid.prepend(this.focusSvgEl);
+    if (typeof ResizeObserver !== "undefined") {
+      this.focusResizeObserver = new ResizeObserver(() => this.scheduleFocusEdges());
+      this.focusResizeObserver.observe(grid);
+    }
+    this.scheduleFocusEdges();
   }
 
   private appendZone(
@@ -878,20 +1043,15 @@ export class KMBView extends ItemView {
     areaKey: string,
     centerPath: string,
     items: ZoneItem[],
-    emptyText: string,
     limit: number
-  ): void {
+  ): boolean {
     zone.replaceChildren();
+    zone.hidden = items.length === 0;
+    if (items.length === 0) return false;
     const label = el("div", "kmb-zone-label");
     label.append(el("span", "kmb-zone-title", title));
-    label.append(el("span", "kmb-zone-count", String(items.length)));
     zone.append(label);
     const list = el("div", "kmb-zone-list");
-    if (items.length === 0) {
-      list.append(el("div", "kmb-zone-empty", emptyText));
-      zone.append(list);
-      return;
-    }
     const expandKey = `${centerPath}|${areaKey}`;
     const expanded = this.expandedAreas.has(expandKey);
     const shown = expanded ? items : items.slice(0, limit);
@@ -924,29 +1084,11 @@ export class KMBView extends ItemView {
       list.append(more);
     }
     zone.append(list);
+    return true;
   }
 
   private appendObsidianLinksGroup(zone: HTMLElement, centerPath: string, limit: number): void {
-    const group = el("div", "kmb-obsidian-links");
-    const header = el("div", "kmb-obsidian-header");
-    header.append(el("span", "kmb-obsidian-title", "Obsidian 链接"));
-    const toggle = el(
-      "button",
-      "kmb-link-toggle",
-      this.plugin.data.settings.showObsidianLinks ? "显示中" : "已隐藏"
-    );
-    toggle.type = "button";
-    toggle.title = "切换正文出链 / 反链辅助层（不改结构）";
-    toggle.classList.toggle("is-on", this.plugin.data.settings.showObsidianLinks);
-    toggle.addEventListener("click", () => this.plugin.toggleObsidianLinks());
-    header.append(toggle);
-    group.append(header);
-    zone.append(group);
-    if (!this.plugin.data.settings.showObsidianLinks) return;
-    if (!this.plugin.nativeLinksReady) {
-      group.append(el("div", "kmb-zone-empty", "正在读取正文链接…"));
-      return;
-    }
+    if (!this.plugin.nativeLinksReady) return;
     const graph = this.plugin.graph;
     const relatedSet = new Set(graph.getRelated(centerPath));
     const outgoingItems: ZoneItem[] = [];
@@ -976,6 +1118,27 @@ export class KMBView extends ItemView {
         tooltip: "正文反链",
       });
     }
+    if (outgoingItems.length === 0 && incomingItems.length === 0) return;
+
+    // 有正文链接时才显示辅助块；相关区为空也由它撑开左区
+    zone.hidden = false;
+    const group = el("div", "kmb-obsidian-links");
+    const header = el("div", "kmb-obsidian-header");
+    header.append(el("span", "kmb-obsidian-title", "Obsidian 链接"));
+    const toggle = el(
+      "button",
+      "kmb-link-toggle",
+      this.plugin.data.settings.showObsidianLinks ? "显示中" : "已隐藏"
+    );
+    toggle.type = "button";
+    toggle.title = "切换正文出链 / 反链辅助层（不改结构）";
+    toggle.classList.toggle("is-on", this.plugin.data.settings.showObsidianLinks);
+    toggle.addEventListener("click", () => this.plugin.toggleObsidianLinks());
+    header.append(toggle);
+    group.append(header);
+    zone.append(group);
+    if (!this.plugin.data.settings.showObsidianLinks) return;
+
     const renderSub = (title: string, key: string, items: ZoneItem[]): void => {
       group.append(el("div", "kmb-obsidian-subtitle", title));
       if (items.length === 0) {
@@ -985,7 +1148,7 @@ export class KMBView extends ItemView {
       const expandKey = `${centerPath}|${key}`;
       const expanded = this.expandedAreas.has(expandKey);
       const shown = expanded ? items : items.slice(0, limit);
-      const list = el("div", "kmb-zone-list");
+      const list = el("div", "kmb-zone-list kmb-native-list");
       for (const item of shown) {
         if (item.unresolved) {
           const chip = el("span", "kmb-node is-unresolved", `[[${item.raw ?? ""}]]`);
@@ -1016,6 +1179,128 @@ export class KMBView extends ItemView {
     };
     renderSub("出链", "obsidian-out", outgoingItems);
     renderSub("反链", "obsidian-in", incomingItems);
+  }
+
+  private disposeFocusEdges(): void {
+    if (this.focusEdgesFrame !== null) {
+      window.cancelAnimationFrame(this.focusEdgesFrame);
+      this.focusEdgesFrame = null;
+    }
+    if (this.focusResizeObserver) {
+      this.focusResizeObserver.disconnect();
+      this.focusResizeObserver = null;
+    }
+    this.focusStageEl = null;
+    this.focusSvgEl = null;
+    this.focusCenterPath = "";
+  }
+
+  private scheduleFocusEdges(): void {
+    if (this.focusEdgesFrame !== null) return;
+    this.focusEdgesFrame = window.requestAnimationFrame(() => {
+      this.focusEdgesFrame = null;
+      this.drawFocusEdges();
+    });
+  }
+
+  /** 依据实际 DOM 位置重画聚焦地图的连线；节点位置由 CSS 网格决定。 */
+  private drawFocusEdges(): void {
+    const stage = this.focusStageEl;
+    const svg = this.focusSvgEl;
+    const centerPath = this.focusCenterPath;
+    if (!stage || !svg || !stage.isConnected || !centerPath) return;
+    const graph = this.plugin.graph;
+    const centerEl = stage.querySelector<HTMLElement>(".kmb-center-wrap > .kmb-node");
+    if (!centerEl) {
+      svg.replaceChildren();
+      return;
+    }
+    // 先归零，避免 SVG 初始/上次的尺寸反过来撑大 stage.scrollWidth
+    svg.setAttribute("width", "0");
+    svg.setAttribute("height", "0");
+    const stageRect = stage.getBoundingClientRect();
+    const width = Math.max(1, Math.ceil(stage.scrollWidth));
+    const height = Math.max(1, Math.ceil(stage.scrollHeight));
+    svg.setAttribute("width", String(width));
+    svg.setAttribute("height", String(height));
+    svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+    svg.replaceChildren();
+
+    type Box = { x: number; y: number; w: number; h: number };
+    const boxOf = (node: Element): Box => {
+      const rect = node.getBoundingClientRect();
+      return { x: rect.left - stageRect.left, y: rect.top - stageRect.top, w: rect.width, h: rect.height };
+    };
+    const center = boxOf(centerEl);
+    const parents = Array.from(
+      stage.querySelectorAll<HTMLElement>('.kmb-zone[data-zone="parents"] > .kmb-zone-list > .kmb-node[data-path]')
+    );
+    const children = Array.from(
+      stage.querySelectorAll<HTMLElement>('.kmb-zone[data-zone="children"] > .kmb-zone-list > .kmb-node[data-path]')
+    );
+    const related = Array.from(
+      stage.querySelectorAll<HTMLElement>('.kmb-zone[data-zone="related"] > .kmb-zone-list > .kmb-node[data-path]')
+    );
+    const siblings = Array.from(
+      stage.querySelectorAll<HTMLElement>('.kmb-zone[data-zone="siblings"] > .kmb-zone-list > .kmb-node[data-path]')
+    );
+
+    const edge = (d: string, extraClass?: string): void => {
+      const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+      path.setAttribute("d", d);
+      path.setAttribute("class", extraClass ? `kmb-focus-edge ${extraClass}` : "kmb-focus-edge");
+      svg.append(path);
+    };
+    const curve = (x1: number, y1: number, x2: number, y2: number): string => {
+      const dx = x2 - x1;
+      const dy = y2 - y1;
+      if (Math.abs(dy) >= Math.abs(dx)) {
+        const midY = y1 + dy / 2;
+        return `M ${x1} ${y1} C ${x1} ${midY}, ${x2} ${midY}, ${x2} ${y2}`;
+      }
+      const midX = x1 + dx / 2;
+      return `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`;
+    };
+    const spread = (start: number, length: number, index: number, count: number): number =>
+      start + (length * (index + 1)) / (count + 1);
+    const primaryParent = graph.getPrimaryParent(centerPath);
+    const primaryParentEl = primaryParent
+      ? parents.find((node) => node.dataset.path === primaryParent) ?? null
+      : null;
+
+    // 父 → 中心
+    parents.forEach((node, index) => {
+      const rect = boxOf(node);
+      const targetX = spread(center.x, center.w, index, parents.length);
+      const isReuse = graph.getPrimaryParent(centerPath) !== node.dataset.path;
+      edge(curve(rect.x + rect.w / 2, rect.y + rect.h, targetX, center.y), isReuse ? "is-reuse" : undefined);
+    });
+    // 中心 → 子
+    children.forEach((node, index) => {
+      const rect = boxOf(node);
+      const startX = spread(center.x, center.w, index, children.length);
+      const isReuse = graph.getPrimaryParent(node.dataset.path ?? "") !== centerPath;
+      edge(curve(startX, center.y + center.h, rect.x + rect.w / 2, rect.y), isReuse ? "is-reuse" : undefined);
+    });
+    // 中心 → 相关
+    related.forEach((node, index) => {
+      const rect = boxOf(node);
+      const startY = spread(center.y, center.h, index, related.length);
+      edge(curve(center.x, startY, rect.x + rect.w, rect.y + rect.h / 2), "is-related");
+    });
+    // 主父 → 兄弟（共享主父）
+    if (primaryParentEl) {
+      const source = boxOf(primaryParentEl);
+      siblings.forEach((node, index) => {
+        const rect = boxOf(node);
+        const startY = spread(source.y, source.h, index, siblings.length);
+        const isReuse = graph.getPrimaryParent(node.dataset.path ?? "") !== primaryParent;
+        edge(
+          curve(source.x + source.w, startY, rect.x, rect.y + rect.h / 2),
+          isReuse ? "is-sibling is-reuse" : "is-sibling"
+        );
+      });
+    }
   }
 
   private renderGlobal(centerPath: string): void {
@@ -1230,12 +1515,21 @@ export class KMBView extends ItemView {
 
   // ── 节点按钮 / 右键菜单 / 拖拽 ───────────────────────────────────────────
 
+  private toneClassFor(path: string): string {
+    const graph = this.plugin.graph;
+    if (path === graph.getRootPath()) return "kmb-tone-root";
+    return `kmb-tone-${branchToneIndex(graph, path)}`;
+  }
+
   private createNodeButton(path: string, options: NodeButtonOptions = {}): HTMLButtonElement {
     const graph = this.plugin.graph;
     const title = options.title ?? this.plugin.titleOfPath(path);
     const button = el("button", "kmb-node");
     button.type = "button";
     button.dataset.path = path;
+    if (!options.external && !options.native && graph.get(path)) {
+      button.classList.add(this.toneClassFor(path));
+    }
     if (options.isCenter) button.classList.add("is-center");
     if (options.external) button.classList.add("is-external");
     if (options.native) button.classList.add("is-native");
@@ -1621,8 +1915,26 @@ export class KMBView extends ItemView {
     node?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
+  private onWindowKeydown(event: KeyboardEvent): void {
+    if (event.key !== "F1" || event.isComposing || event.keyCode === 229) return;
+    if (!this.rootEl || !this.rootEl.isConnected) return;
+    // 浮层（如 Obsidian 的重命名 / 确认框、插件选择器）正在使用时不要抢 F1
+    if (document.querySelector(".modal-container") || (event.target as Element | null)?.closest?.(".kmb-picker")) {
+      return;
+    }
+    // 视图所在叶子可见时才接管；侧栏被折叠/切到其它标签时 F1 仍归 Obsidian
+    if (this.rootEl.getClientRects().length === 0) return;
+    event.preventDefault();
+    this.openCreatePanel();
+  }
+
   private onKeydown(event: KeyboardEvent): void {
     if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "F1") {
+      event.preventDefault();
+      this.openCreatePanel();
+      return;
+    }
     const target = event.target as HTMLElement | null;
     if (
       target &&
@@ -1638,6 +1950,12 @@ export class KMBView extends ItemView {
         event.preventDefault();
         this.closePicker();
       }
+      return;
+    }
+    if (this.createPanelOpen && event.key === "Escape") {
+      event.preventDefault();
+      this.closeCreatePanel();
+      this.rootEl.focus();
       return;
     }
     if (event.key === "/") {

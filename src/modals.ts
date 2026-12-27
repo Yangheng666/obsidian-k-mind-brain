@@ -110,6 +110,7 @@ export class RenameFallbackModal extends Modal {
 }
 
 const SHORTCUTS: { key: string; description: string }[] = [
+  { key: "F1", description: "打开新建 / 关联浮层（K-Mind-Brain 视图可见时）" },
   { key: "方向键", description: "按屏幕方位移动选中" },
   { key: "Enter", description: "打开选中的笔记" },
   { key: "Ctrl / Cmd + 单击", description: "只选中，不打开笔记" },
