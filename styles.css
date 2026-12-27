@@ -12,7 +12,7 @@
   --kmb-edge-reuse: rgba(128, 190, 255, 0.62);
   --kmb-edge-related: rgba(108, 214, 255, 0.76);
   --kmb-edge-sibling: rgba(104, 156, 255, 0.5);
-  --kmb-zone-label: rgba(198, 221, 243, 0.68);
+  --kmb-zone-label: rgba(210, 232, 255, 0.86);
   --kmb-canvas-muted: rgba(199, 221, 243, 0.74);
   --kmb-canvas-link: #a6d4ff;
   --kmb-native-bg: rgba(8, 22, 38, 0.36);
@@ -43,7 +43,7 @@
   --kmb-edge-reuse: rgba(52, 112, 210, 0.52);
   --kmb-edge-related: rgba(27, 149, 188, 0.72);
   --kmb-edge-sibling: rgba(44, 96, 200, 0.45);
-  --kmb-zone-label: rgba(34, 68, 106, 0.66);
+  --kmb-zone-label: rgba(30, 72, 118, 0.82);
   --kmb-canvas-muted: rgba(38, 66, 96, 0.72);
   --kmb-canvas-link: #1d5fb3;
   --kmb-native-bg: rgba(255, 255, 255, 0.5);
@@ -501,10 +501,10 @@ button.kmb-lineage-item:hover {
     "left top right"
     "left center right"
     "left bottom right";
-  grid-template-rows: auto auto auto;
+  grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
   column-gap: 8px;
   row-gap: 22px;
-  align-content: center;
+  align-content: stretch;
   align-items: center;
   flex: 1 0 auto;
   width: 100%;
@@ -599,7 +599,7 @@ button.kmb-lineage-item:hover {
 
 .kmb-zone-bottom > .kmb-zone-label {
   order: 2;
-  margin-top: 5px;
+  margin-top: 6px;
   margin-bottom: 0;
 }
 
@@ -607,10 +607,11 @@ button.kmb-lineage-item:hover {
   display: flex;
   align-items: baseline;
   gap: 4px;
-  margin-bottom: 5px;
+  margin-bottom: 6px;
   color: var(--kmb-zone-label);
-  font-size: 10px;
-  letter-spacing: 0.12em;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.14em;
   line-height: 1.2;
 }
 
@@ -677,10 +678,11 @@ button.kmb-lineage-item:hover {
   align-self: center;
 }
 
-.kmb-center-wrap > .kmb-node {
-  min-height: 27px;
-  padding: 4px 11px;
-  font-size: 13px;
+.kmb-view .kmb-center-wrap > .kmb-node {
+  min-height: 34px;
+  max-width: 100%;
+  padding: 6px 14px;
+  font-size: 14.5px;
 }
 
 .kmb-focus-hint {
@@ -984,6 +986,8 @@ button.kmb-lineage-item:hover {
 .kmb-global-scroll {
   flex: 1 1 auto;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
   overflow: auto;
   border: none;
   border-radius: 10px;
@@ -993,6 +997,8 @@ button.kmb-lineage-item:hover {
 
 .kmb-global-zoom-wrap {
   position: relative;
+  flex: 0 0 auto;
+  margin: auto;
 }
 
 .kmb-global-world {
@@ -1066,6 +1072,19 @@ button.kmb-lineage-item:hover {
 
 .kmb-global-node[data-side="left"] .kmb-node-marker {
   left: -8px;
+}
+
+.kmb-global-node[data-side="top"] .kmb-node-marker {
+  top: -8px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.kmb-global-node[data-side="bottom"] .kmb-node-marker {
+  top: auto;
+  bottom: -8px;
+  left: 50%;
+  transform: translateX(-50%);
 }
 
 /* 未归类托盘 */
@@ -1259,9 +1278,9 @@ button.kmb-lineage-item:hover {
   }
 
   .kmb-zone-label {
-    margin-bottom: 3px;
-    font-size: 9px;
-    letter-spacing: 0.08em;
+    margin-bottom: 4px;
+    font-size: 10px;
+    letter-spacing: 0.11em;
   }
 
   .kmb-zone-list {
@@ -1279,10 +1298,10 @@ button.kmb-lineage-item:hover {
     display: none;
   }
 
-  .kmb-center-wrap > .kmb-node {
-    min-height: 25px;
-    padding: 3px 8px;
-    font-size: 12px;
+  .kmb-view .kmb-center-wrap > .kmb-node {
+    min-height: 31px;
+    padding: 4px 10px;
+    font-size: 13px;
   }
 
   .kmb-obsidian-title,
@@ -1356,9 +1375,10 @@ button.kmb-lineage-item:hover {
   }
 
   .kmb-focus .kmb-zone-label {
-    margin-bottom: 7px;
-    font-size: 10.5px;
-    letter-spacing: 0.14em;
+    margin-bottom: 9px;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: 0.18em;
   }
 
   .kmb-focus .kmb-zone > .kmb-zone-list {
@@ -1366,14 +1386,31 @@ button.kmb-lineage-item:hover {
   }
 
   .kmb-focus .kmb-zone-bottom > .kmb-zone-label {
-    margin-top: 7px;
+    margin-top: 9px;
     margin-bottom: 0;
   }
 
-  .kmb-center-wrap > .kmb-node {
-    min-height: 32px;
-    padding: 5px 14px;
-    font-size: 14.5px;
+  .kmb-view .kmb-center-wrap > .kmb-node {
+    min-height: 40px;
+    padding: 7px 18px;
+    border-radius: 8px;
+    font-size: 16.5px;
+  }
+
+  /* cBrain 聚焦图：中心下方的子节点排成两列，而不是按宽度横向换行。 */
+  .kmb-focus .kmb-zone-bottom > .kmb-zone-list.is-kmb-two-col {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+    justify-items: center;
+    gap: 9px 12px;
+    width: 100%;
+  }
+
+  .kmb-focus .kmb-zone-bottom > .kmb-zone-list.is-kmb-two-col > .kmb-node {
+    width: 100%;
+    max-width: 100%;
+    justify-content: center;
   }
 
   .kmb-obsidian-links {

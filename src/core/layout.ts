@@ -118,18 +118,26 @@ export function buildGlobalTree(
   return { instances, truncated, centerPath };
 }
 
-export const GLOBAL_NODE_WIDTH = 184;
-export const GLOBAL_NODE_HEIGHT = 30;
-export const GLOBAL_COL_GAP = 44;
-export const GLOBAL_ROW_GAP = 10;
+export const GLOBAL_NODE_WIDTH = 136;
+export const GLOBAL_NODE_HEIGHT = 28;
 export const GLOBAL_PADDING = 28;
+/** 第一层分支的半径与相邻层之间的最小径向距离。 */
+export const GLOBAL_RADIAL_START = 280;
+export const GLOBAL_RADIAL_STEP = 170;
+/** 同层相邻节点按弦长留出的额外空隙（节点宽度之外的保险量）。 */
+export const GLOBAL_RADIAL_GAP = 12;
+
+export type GlobalSide = "root" | "top" | "bottom" | "left" | "right";
 
 export interface GlobalLayoutNode extends GlobalTreeInstance {
   x: number;
   y: number;
   width: number;
   height: number;
-  side: "root" | "left" | "right";
+  /** 节点相对于根的方向；仅用于折叠标记放在哪一边。 */
+  side: GlobalSide;
+  /** 以根为原点的极角（弧度）；根为 0。 */
+  angle: number;
 }
 
 export interface GlobalLayoutEdge {
@@ -147,7 +155,8 @@ export interface GlobalLayoutModel {
 }
 
 /**
- * 固定两侧树布局：根居中，一级分支按叶子数左右均衡，各侧按列向外展开。
+ * cBrain 式全局径向布局：当前中心放在世界中心，一级分支按可见叶子数分配
+ * 360° 扇区，向四周发散；同一层的节点按弦长排布，避免重叠。
  * 坐标原点在世界内容左上角（已加内边距）；节点宽高固定。
  */
 export function layoutGlobalTree(tree: GlobalTree): GlobalLayoutModel {
@@ -163,8 +172,6 @@ export function layoutGlobalTree(tree: GlobalTree): GlobalLayoutModel {
 
   const W = GLOBAL_NODE_WIDTH;
   const H = GLOBAL_NODE_HEIGHT;
-  const byKey = new Map<string, GlobalTreeInstance>();
-  for (const instance of tree.instances) byKey.set(instance.key, instance);
   const childrenOf = new Map<string, string[]>();
   for (const instance of tree.instances) {
     if (instance.parentKey === null) continue;
@@ -203,119 +210,105 @@ export function layoutGlobalTree(tree: GlobalTree): GlobalLayoutModel {
     }
   }
 
-  // 根的一级分支按叶子数左右均衡
-  const sideOf = new Map<string, "root" | "left" | "right">();
-  sideOf.set(rootKey, "root");
-  const sideRoots: { left: string[]; right: string[] } = { left: [], right: [] };
-  let leftWeight = 0;
-  let rightWeight = 0;
-  for (const childKey of childrenOf.get(rootKey) ?? []) {
-    const weight = leafCount.get(childKey) ?? 1;
-    const side = leftWeight <= rightWeight ? "left" : "right";
-    if (side === "left") {
-      leftWeight += weight;
-      sideRoots.left.push(childKey);
-    } else {
-      rightWeight += weight;
-      sideRoots.right.push(childKey);
+  // 角度：根占满 360°；每个分支及其后代按叶子数分得连续的扇区。
+  // 从 -90° 开始顺时针，第一层分支的重心会自然分布在四周。
+  const angleOf = new Map<string, number>();
+  const startAngle = -Math.PI / 2;
+  const assignAngles = (key: string, start: number, end: number): void => {
+    if (key !== rootKey) angleOf.set(key, (start + end) / 2);
+    const children = childrenOf.get(key) ?? [];
+    if (children.length === 0) return;
+    let total = 0;
+    for (const child of children) total += leafCount.get(child) ?? 1;
+    let cursor = start;
+    for (const child of children) {
+      const next = cursor + ((end - start) * (leafCount.get(child) ?? 1)) / total;
+      assignAngles(child, cursor, next);
+      cursor = next;
     }
-    sideOf.set(childKey, side);
-  }
-  // 非根节点的后代继承所属侧
-  for (const side of ["left", "right"] as const) {
-    const stack = [...sideRoots[side]];
-    while (stack.length > 0) {
-      const key = stack.pop() as string;
-      for (const childKey of childrenOf.get(key) ?? []) {
-        if (!sideOf.has(childKey)) {
-          sideOf.set(childKey, side);
-          stack.push(childKey);
-        }
-      }
+  };
+  const rootChildren = childrenOf.get(rootKey) ?? [];
+  if (rootChildren.length > 0) {
+    let total = 0;
+    for (const child of rootChildren) total += leafCount.get(child) ?? 1;
+    let cursor = startAngle;
+    for (const child of rootChildren) {
+      const next = cursor + (Math.PI * 2 * (leafCount.get(child) ?? 1)) / total;
+      assignAngles(child, cursor, next);
+      cursor = next;
     }
   }
+  angleOf.set(rootKey, 0);
 
-  const xOf = new Map<string, number>();
-  const yOf = new Map<string, number>();
-  xOf.set(rootKey, 0);
-  yOf.set(rootKey, 0);
-
-  for (const side of ["left", "right"] as const) {
-    const sign = side === "left" ? -1 : 1;
-    const sideList: string[] = [];
-    // 该侧子树的节点（按后序）
-    const stack: { key: string; visited: boolean }[] = [];
-    for (let i = sideRoots[side].length - 1; i >= 0; i -= 1) {
-      stack.push({ key: sideRoots[side][i], visited: false });
-    }
-    while (stack.length > 0) {
-      const frame = stack.pop() as { key: string; visited: boolean };
-      if (frame.visited) {
-        sideList.push(frame.key);
-        continue;
-      }
-      stack.push({ key: frame.key, visited: true });
-      const children = childrenOf.get(frame.key) ?? [];
-      for (let i = children.length - 1; i >= 0; i -= 1) {
-        stack.push({ key: children[i], visited: false });
-      }
-    }
-    let cursor = 0;
-    for (const key of sideList) {
-      const instance = byKey.get(key);
-      if (!instance) continue;
-      const children = childrenOf.get(key) ?? [];
-      if (children.length === 0) {
-        yOf.set(key, cursor);
-        cursor += H + GLOBAL_ROW_GAP;
-      } else {
-        const first = yOf.get(children[0]) ?? 0;
-        const last = yOf.get(children[children.length - 1]) ?? first;
-        yOf.set(key, (first + last) / 2);
-      }
-    }
-    // 该侧垂直居中到根
-    let minY = Infinity;
-    let maxY = -Infinity;
-    for (const key of sideList) {
-      const y = yOf.get(key) ?? 0;
-      minY = Math.min(minY, y);
-      maxY = Math.max(maxY, y);
-    }
-    if (minY !== Infinity) {
-      const shift = -(minY + maxY) / 2;
-      for (const key of sideList) yOf.set(key, (yOf.get(key) ?? 0) + shift);
-    }
-    for (const key of sideList) {
-      const instance = byKey.get(key);
-      if (!instance) continue;
-      xOf.set(key, sign * instance.depth * (W + GLOBAL_COL_GAP));
-    }
-  }
-
-  // 计算包围盒并平移到非负坐标
-  let minX = Infinity;
-  let maxX = -Infinity;
-  let minY = Infinity;
-  let maxY = -Infinity;
+  // 各层的半径：基础半径之外，按同层最小角间隔保证弦长 ≥ 节点宽度 + 空隙。
+  const maxDepth = tree.instances.reduce((max, instance) => Math.max(max, instance.depth), 0);
+  const byDepth = new Map<number, { key: string; angle: number }[]>();
   for (const instance of tree.instances) {
-    const x = xOf.get(instance.key) ?? 0;
-    const y = yOf.get(instance.key) ?? 0;
-    minX = Math.min(minX, x - W / 2);
-    maxX = Math.max(maxX, x + W / 2);
-    minY = Math.min(minY, y - H / 2);
-    maxY = Math.max(maxY, y + H / 2);
+    if (instance.depth === 0) continue;
+    const list = byDepth.get(instance.depth) ?? [];
+    list.push({ key: instance.key, angle: angleOf.get(instance.key) ?? 0 });
+    byDepth.set(instance.depth, list);
   }
-  const offsetX = -minX + GLOBAL_PADDING;
-  const offsetY = -minY + GLOBAL_PADDING;
+  const radiusByDepth: number[] = [0];
+  for (let depth = 1; depth <= maxDepth; depth += 1) {
+    const entries = (byDepth.get(depth) ?? []).sort((a, b) => a.angle - b.angle);
+    let required = 0;
+    if (entries.length > 1) {
+      for (let i = 0; i < entries.length; i += 1) {
+        const current = entries[i].angle;
+        const next = i === entries.length - 1 ? entries[0].angle + Math.PI * 2 : entries[i + 1].angle;
+        const gap = next - current;
+        if (gap <= 1e-9) {
+          required = Number.POSITIVE_INFINITY;
+          break;
+        }
+        required = Math.max(required, (W + GLOBAL_RADIAL_GAP) / (2 * Math.sin(gap / 2)));
+      }
+    }
+    const base = GLOBAL_RADIAL_START + (depth - 1) * GLOBAL_RADIAL_STEP;
+    const previous = radiusByDepth[depth - 1] ?? 0;
+    radiusByDepth[depth] = Math.max(base, required, previous + GLOBAL_RADIAL_STEP);
+  }
+
+  const relX = new Map<string, number>();
+  const relY = new Map<string, number>();
+  relX.set(rootKey, 0);
+  relY.set(rootKey, 0);
+  for (const instance of tree.instances) {
+    if (instance.key === rootKey) continue;
+    const angle = angleOf.get(instance.key) ?? 0;
+    const radius = radiusByDepth[instance.depth] ?? GLOBAL_RADIAL_START;
+    relX.set(instance.key, Math.cos(angle) * radius);
+    relY.set(instance.key, Math.sin(angle) * radius);
+  }
+
+  // 以根为中心的对称包围盒：根永远位于世界中心，便于全局居中。
+  let halfW = W / 2;
+  let halfH = H / 2;
+  for (const instance of tree.instances) {
+    const x = relX.get(instance.key) ?? 0;
+    const y = relY.get(instance.key) ?? 0;
+    halfW = Math.max(halfW, Math.abs(x) + W / 2);
+    halfH = Math.max(halfH, Math.abs(y) + H / 2);
+  }
+  const offsetX = halfW + GLOBAL_PADDING;
+  const offsetY = halfH + GLOBAL_PADDING;
+
+  const sideFor = (angle: number): GlobalSide => {
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    if (Math.abs(cos) >= Math.abs(sin)) return cos >= 0 ? "right" : "left";
+    return sin >= 0 ? "bottom" : "top";
+  };
 
   const nodes: GlobalLayoutNode[] = tree.instances.map((instance) => ({
     ...instance,
-    x: (xOf.get(instance.key) ?? 0) + offsetX,
-    y: (yOf.get(instance.key) ?? 0) + offsetY,
+    x: (relX.get(instance.key) ?? 0) + offsetX,
+    y: (relY.get(instance.key) ?? 0) + offsetY,
     width: W,
     height: H,
-    side: sideOf.get(instance.key) ?? "root",
+    side: instance.key === rootKey ? "root" : sideFor(angleOf.get(instance.key) ?? 0),
+    angle: instance.key === rootKey ? 0 : angleOf.get(instance.key) ?? 0,
   }));
   const edges: GlobalLayoutEdge[] = [];
   for (const instance of tree.instances) {
@@ -326,8 +319,8 @@ export function layoutGlobalTree(tree: GlobalTree): GlobalLayoutModel {
   return {
     nodes,
     edges,
-    width: Math.max(1, maxX - minX + GLOBAL_PADDING * 2),
-    height: Math.max(1, maxY - minY + GLOBAL_PADDING * 2),
+    width: Math.max(1, halfW * 2 + GLOBAL_PADDING * 2),
+    height: Math.max(1, halfH * 2 + GLOBAL_PADDING * 2),
     rootKey,
     truncated: tree.truncated,
   };

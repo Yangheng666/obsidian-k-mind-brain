@@ -121,12 +121,12 @@ export class KMBView extends ItemView {
   private focusCenterPath = "";
   private focusResizeObserver: ResizeObserver | null = null;
   private focusEdgesFrame: number | null = null;
+  private globalResizeObserver: ResizeObserver | null = null;
+  private globalScrollFrame: number | null = null;
 
   private picker: PickerState | null = null;
 
   private trayDisplayLimit = 200;
-  private lastRenderedCenter = "";
-  private lastRenderedMode: "focus" | "global" = "focus";
   private lastLayout: GlobalLayoutModel | null = null;
 
   constructor(leaf: WorkspaceLeaf, plugin: KMindBrainPlugin) {
@@ -159,6 +159,7 @@ export class KMBView extends ItemView {
     this.refreshScheduled = false;
     this.closeCreatePanel();
     this.disposeFocusEdges();
+    this.disposeGlobalResize();
     this.contentEl.replaceChildren();
   }
 
@@ -842,12 +843,6 @@ export class KMBView extends ItemView {
 
   // ── 视图主体 ──────────────────────────────────────────────────────────────
 
-  private captureScroll(): { top: number; left: number } | null {
-    const scrollEl = this.bodyEl.querySelector<HTMLElement>(".kmb-global-scroll, .kmb-focus-scroll");
-    if (!scrollEl) return null;
-    return { top: scrollEl.scrollTop, left: scrollEl.scrollLeft };
-  }
-
   private applyScroll(scroll: { top: number; left: number }): void {
     const scrollEl = this.bodyEl.querySelector<HTMLElement>(".kmb-global-scroll, .kmb-focus-scroll");
     if (!scrollEl) return;
@@ -857,9 +852,8 @@ export class KMBView extends ItemView {
 
   private renderBody(centerPath: string): void {
     const mode = this.plugin.data.ui.mode;
-    const previousScroll = this.captureScroll();
-    const sameView = mode === this.lastRenderedMode && centerPath === this.lastRenderedCenter;
     this.disposeFocusEdges();
+    this.disposeGlobalResize();
     this.bodyEl.replaceChildren();
     this.lastLayout = null;
     if (mode === "focus") {
@@ -867,14 +861,11 @@ export class KMBView extends ItemView {
     } else {
       this.renderGlobal(centerPath);
     }
-    this.lastRenderedMode = mode;
-    this.lastRenderedCenter = centerPath;
-    // 等待浏览器完成新布局后再恢复滚动 / 居中，否则 scrollLeft 会被钳制为 0
+    // 等待浏览器完成新布局后再居中，否则 scrollLeft 会被钳制为 0。
+    // 折叠 / 展开 / 深度 / 缩放都会改变节点布局；每次都把当前中心保持在可视区中心。
     window.requestAnimationFrame(() => {
       if (!this.rootEl || !this.rootEl.isConnected) return;
-      if (sameView && previousScroll) {
-        this.applyScroll(previousScroll);
-      } else if (mode === "global") {
+      if (mode === "global") {
         this.scrollToCenter();
       } else {
         this.scrollFocusToCenter();
@@ -1031,7 +1022,10 @@ export class KMBView extends ItemView {
     this.focusSvgEl.setAttribute("height", "0");
     grid.prepend(this.focusSvgEl);
     if (typeof ResizeObserver !== "undefined") {
-      this.focusResizeObserver = new ResizeObserver(() => this.scheduleFocusEdges());
+      this.focusResizeObserver = new ResizeObserver(() => {
+        this.scheduleFocusEdges();
+        this.scrollFocusToCenter();
+      });
       this.focusResizeObserver.observe(grid);
     }
     this.scheduleFocusEdges();
@@ -1052,6 +1046,7 @@ export class KMBView extends ItemView {
     label.append(el("span", "kmb-zone-title", title));
     zone.append(label);
     const list = el("div", "kmb-zone-list");
+    if (areaKey === "children" && items.length > 1) list.classList.add("is-kmb-two-col");
     const expandKey = `${centerPath}|${areaKey}`;
     const expanded = this.expandedAreas.has(expandKey);
     const shown = expanded ? items : items.slice(0, limit);
@@ -1338,7 +1333,7 @@ export class KMBView extends ItemView {
     if (!centerPath) {
       const empty = this.buildEmptyState(
         "还没有中心",
-        "搜索一篇笔记并回车，或双击节点设为中心；全局视图会从这里向下展开两层。"
+        "搜索一篇笔记并回车，或双击节点设为中心；全局视图会从这里向四周展开两层。"
       );
       this.bodyEl.append(empty);
       return;
@@ -1384,18 +1379,35 @@ export class KMBView extends ItemView {
     svg.setAttribute("viewBox", `0 0 ${layout.width} ${layout.height}`);
     const nodeByKey = new Map<string, GlobalLayoutNode>();
     for (const node of layout.nodes) nodeByKey.set(node.key, node);
+    const rootNode = layout.nodes.find((node) => node.key === layout.rootKey);
+    const rootX = rootNode?.x ?? layout.width / 2;
+    const rootY = rootNode?.y ?? layout.height / 2;
     for (const edge of layout.edges) {
       const parent = nodeByKey.get(edge.fromKey);
       const child = nodeByKey.get(edge.toKey);
       if (!parent || !child) continue;
-      const leftSide = child.side === "left";
-      const x1 = leftSide ? parent.x - parent.width / 2 : parent.x + parent.width / 2;
-      const y1 = parent.y;
-      const x2 = leftSide ? child.x + child.width / 2 : child.x - child.width / 2;
-      const y2 = child.y;
-      const midX = (x1 + x2) / 2;
+      const parentRadius = Math.hypot(parent.x - rootX, parent.y - rootY);
+      const childRadius = Math.hypot(child.x - rootX, child.y - rootY);
+      const childAngle =
+        child.angle ?? Math.atan2(child.y - rootY, child.x - rootX);
+      const parentAngle =
+        parentRadius > 1 ? Math.atan2(parent.y - rootY, parent.x - rootX) : childAngle;
+      const deltaRadius = childRadius - parentRadius;
+      let d: string;
+      if (deltaRadius > 1) {
+        // 离开父节点时沿父节点的放射方向，接近子节点时转到子节点的放射方向。
+        const control1Radius = parentRadius + deltaRadius * 0.34;
+        const control2Radius = parentRadius + deltaRadius * 0.72;
+        const c1x = rootX + Math.cos(parentAngle) * control1Radius;
+        const c1y = rootY + Math.sin(parentAngle) * control1Radius;
+        const c2x = rootX + Math.cos(childAngle) * control2Radius;
+        const c2y = rootY + Math.sin(childAngle) * control2Radius;
+        d = `M ${parent.x} ${parent.y} C ${c1x} ${c1y}, ${c2x} ${c2y}, ${child.x} ${child.y}`;
+      } else {
+        d = `M ${parent.x} ${parent.y} L ${child.x} ${child.y}`;
+      }
       const path = document.createElementNS(svgNS, "path");
-      path.setAttribute("d", `M ${x1} ${y1} C ${midX} ${y1}, ${midX} ${y2}, ${x2} ${y2}`);
+      path.setAttribute("d", d);
       path.setAttribute("class", child.via === "reuse" ? "kmb-edge is-reuse" : "kmb-edge");
       svg.append(path);
     }
@@ -1450,6 +1462,29 @@ export class KMBView extends ItemView {
       { passive: false }
     );
     this.bodyEl.append(scrollEl);
+    if (typeof ResizeObserver !== "undefined") {
+      this.globalResizeObserver = new ResizeObserver(() => this.scheduleGlobalCenter());
+      this.globalResizeObserver.observe(scrollEl);
+    }
+  }
+
+  private disposeGlobalResize(): void {
+    if (this.globalScrollFrame !== null) {
+      window.cancelAnimationFrame(this.globalScrollFrame);
+      this.globalScrollFrame = null;
+    }
+    if (this.globalResizeObserver) {
+      this.globalResizeObserver.disconnect();
+      this.globalResizeObserver = null;
+    }
+  }
+
+  private scheduleGlobalCenter(): void {
+    if (this.globalScrollFrame !== null) return;
+    this.globalScrollFrame = window.requestAnimationFrame(() => {
+      this.globalScrollFrame = null;
+      this.scrollToCenter();
+    });
   }
 
   private scrollToCenter(): void {
@@ -1469,12 +1504,13 @@ export class KMBView extends ItemView {
   private renderTray(centerPath: string): void {
     const tray = this.trayEl;
     tray.replaceChildren();
-    if (this.plugin.data.ui.mode !== "global") {
+    const items = this.plugin.graph.getUncategorized();
+    if (this.plugin.data.ui.mode !== "global" || items.length === 0) {
+      // 没有未归类内容时不留空托盘，避免占用画布与出现空提示。
       tray.hidden = true;
       return;
     }
     tray.hidden = false;
-    const items = this.plugin.graph.getUncategorized();
     const collapsed = this.plugin.data.ui.trayCollapsed;
     const header = el("button", "kmb-tray-header");
     header.type = "button";
@@ -1482,10 +1518,6 @@ export class KMBView extends ItemView {
     header.addEventListener("click", () => this.plugin.setTrayCollapsed(!collapsed));
     tray.append(header);
     if (collapsed) return;
-    if (items.length === 0) {
-      tray.append(el("div", "kmb-zone-empty", "没有未归类笔记"));
-      return;
-    }
     const list = el("div", "kmb-tray-list");
     const shown = items.slice(0, this.trayDisplayLimit);
     for (const item of shown) {

@@ -173,7 +173,7 @@ describe("全局树布局与键盘方向导航", () => {
     return new TestVault(specs);
   }
 
-  it("左右均衡、边数正确、根居中、坐标非负", () => {
+  it("以中心向四周发散、根居中、边数正确、坐标非负", () => {
     const v = bigVault();
     const tree = buildGlobalTree(v.graph, v.pathOf("根"), {
       depthLimit: 2,
@@ -184,26 +184,43 @@ describe("全局树布局与键盘方向导航", () => {
     expect(layout.nodes.length).toBe(tree.instances.length);
     expect(layout.edges.length).toBe(tree.instances.length - 1);
     expect(layout.nodes.every((n) => n.x >= 0 && n.y >= 0)).toBe(true);
-    const left = layout.nodes.filter((n) => n.side === "left");
-    const right = layout.nodes.filter((n) => n.side === "right");
-    expect(left.length).toBeGreaterThan(0);
-    expect(right.length).toBeGreaterThan(0);
-    // 8 个一级分支（每个叶子数相同）→ 左右各 4 个一级分支
-    expect(left.filter((n) => n.depth === 1).length).toBe(4);
-    expect(right.filter((n) => n.depth === 1).length).toBe(4);
-    // 同侧同层节点 x 相同、不同层不同 x
-    const rightDepth1 = right.filter((n) => n.depth === 1);
-    const rightDepth2 = right.filter((n) => n.depth === 2);
-    expect(new Set(rightDepth1.map((n) => n.x)).size).toBe(1);
-    expect(new Set(rightDepth2.map((n) => n.x)).size).toBe(1);
-    expect(rightDepth2[0].x).toBeGreaterThan(rightDepth1[0].x);
-    expect(left[0].x).toBeLessThan(layout.nodes.find((n) => n.side === "root")!.x);
-    // 同一父节点的两个子节点纵向不重叠
-    const deep = rightDepth2;
-    const ys = deep.map((n) => n.y).sort((a, b) => a - b);
-    for (let i = 1; i < ys.length; i += 1) expect(ys[i] - ys[i - 1]).toBeGreaterThanOrEqual(30);
+    const root = layout.nodes.find((n) => n.side === "root")!;
+    expect(root.x).toBeCloseTo(layout.width / 2, 5);
+    expect(root.y).toBeCloseTo(layout.height / 2, 5);
+    const depth1 = layout.nodes.filter((n) => n.depth === 1);
+    expect(depth1.length).toBe(8);
+    // 8 个等重一级分支从 -90° 起顺时针铺满 360°，四个方向都有分支。
+    expect(new Set(depth1.map((n) => n.side))).toEqual(new Set(["top", "right", "bottom", "left"]));
+    const radius1 = new Set(
+      depth1.map((n) => Math.round(Math.hypot(n.x - root.x, n.y - root.y) * 1000) / 1000)
+    );
+    expect(radius1.size).toBe(1);
+    const depth2 = layout.nodes.filter((n) => n.depth === 2);
+    expect(depth2.length).toBe(24);
+    const radius2 = Math.hypot(depth2[0].x - root.x, depth2[0].y - root.y);
+    expect(radius2).toBeGreaterThan([...radius1][0]);
     expect(layout.width).toBeGreaterThan(0);
     expect(layout.height).toBeGreaterThan(0);
+  });
+
+  it("径向布局的节点矩形不重叠", () => {
+    const v = bigVault();
+    const tree = buildGlobalTree(v.graph, v.pathOf("根"), {
+      depthLimit: 2,
+      collapsed: new Set(),
+      locallyExpanded: new Set(),
+    });
+    const layout = layoutGlobalTree(tree);
+    for (let i = 0; i < layout.nodes.length; i += 1) {
+      for (let j = i + 1; j < layout.nodes.length; j += 1) {
+        const a = layout.nodes[i];
+        const b = layout.nodes[j];
+        const dx = Math.abs(a.x - b.x);
+        const dy = Math.abs(a.y - b.y);
+        const overlaps = dx < (a.width + b.width) / 2 - 0.01 && dy < (a.height + b.height) / 2 - 0.01;
+        expect(overlaps, `${a.path} 与 ${b.path} 重叠`).toBe(false);
+      }
+    }
   });
 
   it("方向键导航：按屏幕方位选出最近节点", () => {

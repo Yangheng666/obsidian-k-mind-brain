@@ -1,7 +1,7 @@
 {
   "id": "k-mind-brain",
   "name": "K-Mind-Brain",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "minAppVersion": "1.6.6",
   "description": "个人知识区的结构核心：聚焦与全局视图、主父与复用父、相关关系，跟着 Obsidian 原生笔记走。",
   "author": "Yangheng666",
