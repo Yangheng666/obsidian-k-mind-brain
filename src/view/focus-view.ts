@@ -1259,7 +1259,6 @@ export class KmbFocusView extends ItemView {
       button.style.setProperty("--kmb-node-bg", node.color);
       button.style.setProperty("--kmb-node-bg-center", node.color);
       button.style.setProperty("--kmb-node-fg", textColorForBackground(node.color));
-      button.style.setProperty("--kmb-node-border", "rgba(0, 0, 0, 0.28)");
       button.style.setProperty("--kmb-node-glow", hexToRgba(node.color, 0.28));
     }
     if (kind === "link" && direction) {
@@ -1437,7 +1436,11 @@ export class KmbFocusView extends ItemView {
         item.setTitle("复制 Obsidian 链接").onClick(() => void this.plugin.copyObsidianLink(path))
       );
       menu.addItem((item) =>
-        item.setTitle("节点颜色…").onClick(() => this.plugin.openNodeColorPicker(path))
+        item
+          .setTitle("节点颜色…")
+          .onClick(() =>
+            this.plugin.openNodeColorPicker(path, { x: event.clientX, y: event.clientY })
+          )
       );
       menu.addSeparator();
     } else {

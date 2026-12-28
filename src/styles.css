@@ -4,7 +4,6 @@
   --kmb-node-bg: #2f6fde;
   --kmb-node-bg-center: #4c8dff;
   --kmb-node-fg: #ffffff;
-  --kmb-node-border: rgba(255, 255, 255, 0.22);
   --kmb-node-glow: rgba(79, 142, 247, 0.2);
   --kmb-dot-color: #4c8dff;
   padding: 0;
@@ -604,11 +603,12 @@ body.theme-dark .kmb-zone-label {
   height: auto;
   margin: 0;
   padding: 6px 12px;
-  border: 1px solid var(--kmb-node-border);
-  border-radius: 8px;
+  border: none !important;
+  border-radius: 6px;
   background: var(--kmb-node-bg) !important;
+  background-image: none !important;
   color: var(--kmb-node-fg, #ffffff) !important;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  box-shadow: none !important;
   font-family: inherit;
   font-size: 14px;
   font-weight: 600;
@@ -617,7 +617,6 @@ body.theme-dark .kmb-zone-label {
   overflow: visible;
   cursor: pointer;
   user-select: none;
-  transition: transform 80ms ease, box-shadow 80ms ease, border-color 80ms ease;
 }
 
 .kmb-node.is-draggable {
@@ -660,11 +659,6 @@ body.theme-dark .kmb-zone-label {
   white-space: nowrap;
 }
 
-.kmb-node:hover {
-  transform: translateY(-1px);
-  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.28);
-}
-
 .kmb-node:focus-visible {
   outline: 2px solid var(--text-normal);
   outline-offset: 2px;
@@ -676,7 +670,7 @@ body.theme-dark .kmb-zone-label {
 }
 
 .kmb-node.has-issue {
-  border-color: var(--text-error);
+  outline: 1px solid var(--text-error);
 }
 
 .kmb-node.is-drop-target {
@@ -688,7 +682,7 @@ body.theme-dark .kmb-zone-label {
   max-width: none;
   padding: 9px 16px;
   background: var(--kmb-node-bg-center) !important;
-  box-shadow: 0 0 0 3px var(--kmb-node-glow), 0 4px 10px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 0 0 3px var(--kmb-node-glow) !important;
   font-size: 17px;
   font-weight: 700;
 }
@@ -871,7 +865,7 @@ body.theme-dark .kmb-zone-label {
 
 .kmb-global-node .kmb-node-root {
   background: var(--kmb-node-bg-center) !important;
-  box-shadow: 0 0 0 3px var(--kmb-node-glow), 0 4px 10px rgba(0, 0, 0, 0.28);
+  box-shadow: 0 0 0 3px var(--kmb-node-glow) !important;
   font-size: 17px;
   font-weight: 700;
   padding: 9px 16px;
@@ -1211,48 +1205,42 @@ body.theme-dark .kmb-zone-label {
   line-height: 1.4;
 }
 
-/* 手动节点颜色选择弹窗 */
-.kmb-color-modal {
-  min-width: 300px;
-}
-
-.kmb-color-subject {
-  margin: 0 0 8px;
-  color: var(--text-muted);
-  font-size: 12px;
-}
-
-.kmb-color-preview-row {
-  display: flex;
-  justify-content: center;
-  padding: 6px 0 12px;
-}
-
-.kmb-color-preview {
-  max-width: 100%;
-  padding: 6px 12px;
+/* 手动节点颜色浮层（非模态，点色块立即生效） */
+.kmb-color-popover {
+  position: fixed;
+  z-index: 1000;
+  min-width: 220px;
+  padding: 8px;
+  border: 1px solid var(--background-modifier-border);
   border-radius: 8px;
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
-  font-size: 14px;
-  font-weight: 600;
-  line-height: 1.35;
+  background: var(--background-primary);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.3);
+  font-size: 12px;
+  user-select: none;
+}
+
+.kmb-color-title {
+  margin-bottom: 6px;
+  max-width: 240px;
   overflow: hidden;
+  color: var(--text-muted);
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.kmb-color-grid {
+.kmb-color-swatches {
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: 8px;
-  margin: 8px 0 14px;
+  gap: 6px;
+  max-width: 220px;
+  margin-bottom: 8px;
 }
 
 .kmb-color-swatch {
   appearance: none;
-  width: 26px;
-  height: 26px;
+  width: 22px;
+  height: 22px;
   margin: 0;
   padding: 0;
   border: 2px solid transparent;
@@ -1265,25 +1253,38 @@ body.theme-dark .kmb-zone-label {
   border-color: var(--text-normal);
 }
 
-.kmb-color-custom {
+.kmb-color-footer {
   display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 8px 0 14px;
-  font-size: 12px;
+  gap: 6px;
   color: var(--text-muted);
+  font-size: 11px;
 }
 
 .kmb-color-input {
-  width: 44px;
-  height: 28px;
+  width: 36px;
+  height: 24px;
   padding: 0;
   border: none;
   background: transparent;
   cursor: pointer;
 }
 
-.kmb-color-hex {
-  color: var(--text-muted);
-  font-size: 12px;
+.kmb-color-reset {
+  appearance: none;
+  height: auto;
+  margin-left: auto;
+  padding: 2px 8px;
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 5px;
+  background: var(--background-secondary);
+  color: var(--text-normal);
+  box-shadow: none;
+  font-size: 11px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.kmb-color-reset:hover {
+  background: var(--background-modifier-hover);
 }

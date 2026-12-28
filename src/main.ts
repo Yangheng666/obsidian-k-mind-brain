@@ -46,7 +46,7 @@ import type { KmbData, KmbSettings } from "./types";
 import { KmbFocusView } from "./view/focus-view";
 import { KmbRelationModal } from "./view/relation-modal";
 import { confirmDialog } from "./view/confirm-modal";
-import { KmbColorModal } from "./view/color-modal";
+import { openNodeColorPopover, type PopoverAnchor } from "./view/color-popover";
 
 type SettingsOpener = {
   open?: () => void;
@@ -628,16 +628,12 @@ export default class KMindBrainPlugin extends Plugin {
     modal.open();
   }
 
-  openNodeColorPicker(path: string): void {
+  openNodeColorPicker(path: string, anchor?: PopoverAnchor): void {
     if (!this.graph.has(path)) {
       new Notice("K-Mind-Brain：找不到要设置颜色的节点");
       return;
     }
-    const modal = new KmbColorModal(this.app, this, path);
-    this.register(() => {
-      if (modal.containerEl.isConnected) modal.close();
-    });
-    modal.open();
+    openNodeColorPopover(this, path, anchor);
   }
 
   /** 手动节点颜色：写入 / 删除笔记属性 kmb_color；不涉及 kq 语义。 */
@@ -663,7 +659,6 @@ export default class KMindBrainPlugin extends Plugin {
         (frontmatter) => normalizeHexColor(frontmatter?.kmb_color) === normalized
       );
       this.rebuildGraph();
-      new Notice("K-Mind-Brain：已更新节点颜色");
       return true;
     } catch (error) {
       new Notice(`K-Mind-Brain：设置节点颜色失败（${this.errorMessage(error)}）`);
