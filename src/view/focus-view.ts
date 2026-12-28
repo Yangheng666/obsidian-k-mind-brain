@@ -1667,7 +1667,8 @@ export class KmbFocusView extends ItemView {
   private showDragPreview(
     event: DragEvent,
     targetEl: HTMLElement,
-    labelText: string
+    labelText: string,
+    direction: "left" | "right" | "up" | "down" = "down"
   ): void {
     this.ensureDragPreviewOverlay();
     const svg = this.dragPreviewOverlayEl;
@@ -1678,25 +1679,34 @@ export class KmbFocusView extends ItemView {
     const x = event.clientX - contentRect.left;
     const y = event.clientY - contentRect.top;
     const targetRect = targetEl.getBoundingClientRect();
-    const cx = targetRect.left + targetRect.width / 2;
-    const cy = targetRect.top + targetRect.height / 2;
-    const dx = event.clientX - cx;
-    const dy = event.clientY - cy;
-    const halfW = targetRect.width / 2;
-    const halfH = targetRect.height / 2;
-    let scale = 1;
-    if (dx !== 0 || dy !== 0) {
-      const tx = dx === 0 ? Number.POSITIVE_INFINITY : halfW / Math.abs(dx);
-      const ty = dy === 0 ? Number.POSITIVE_INFINITY : halfH / Math.abs(dy);
-      scale = Math.min(tx, ty);
+    const targetLeft = targetRect.left - contentRect.left;
+    const targetRight = targetRect.right - contentRect.left;
+    const targetTop = targetRect.top - contentRect.top;
+    const targetBottom = targetRect.bottom - contentRect.top;
+    const cx = targetLeft + targetRect.width / 2;
+    const cy = targetTop + targetRect.height / 2;
+    const stub = 32;
+    let sx = cx;
+    let sy = cy;
+    let ex = cx;
+    let ey = cy;
+    if (direction === "left") {
+      sx = targetLeft;
+      ex = sx - stub;
+    } else if (direction === "right") {
+      sx = targetRight;
+      ex = sx + stub;
+    } else if (direction === "up") {
+      sy = targetTop;
+      ey = sy - stub;
+    } else {
+      sy = targetBottom;
+      ey = sy + stub;
     }
-    const sx = cx + dx * scale - contentRect.left;
-    const sy = cy + dy * scale - contentRect.top;
-    const ctrlX = (sx + x) / 2;
-    const ctrlY = sy;
+    // 只在目标边缘画一小截落点提示线，不连向鼠标。
     line.setAttribute(
       "d",
-      `M ${sx.toFixed(1)} ${sy.toFixed(1)} Q ${ctrlX.toFixed(1)} ${ctrlY.toFixed(1)} ${x.toFixed(1)} ${y.toFixed(1)}`
+      `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`
     );
     label.hidden = false;
     label.textContent = labelText;
@@ -1726,21 +1736,35 @@ export class KmbFocusView extends ItemView {
     const targetTitle = this.plugin.graph.get(targetPath)?.title ?? targetPath;
     const hasSubtree = this.draggingSubtreePaths.size > 1;
     let suffix = "";
+    let direction: "left" | "right" | "up" | "down" = "down";
     if (this.mode === "focus") {
       const center = this.plugin.getCenterPath();
-      if (targetPath === center) suffix = " · 落到下方「子」区";
+      if (targetPath === center) {
+        suffix = " · 落到下方「子」区";
+        direction = "down";
+      }
       else if (center && this.plugin.graph.getParent(center) === targetPath) {
         suffix = " · 落到「兄弟」区";
+        direction = "right";
       }
     } else {
       const wrapper = targetEl.closest<HTMLElement>(".kmb-global-node");
-      if (wrapper?.classList.contains("kmb-global-side-left")) suffix = " · 落在左侧";
-      else if (wrapper?.classList.contains("kmb-global-side-right")) suffix = " · 落在右侧";
+      if (wrapper?.classList.contains("kmb-global-side-left")) {
+        suffix = " · 落在左侧";
+        direction = "left";
+      } else if (wrapper?.classList.contains("kmb-global-side-right")) {
+        suffix = " · 落在右侧";
+        direction = "right";
+      } else {
+        const rect = targetEl.getBoundingClientRect();
+        direction = event.clientX < rect.left + rect.width / 2 ? "left" : "right";
+      }
     }
     this.showDragPreview(
       event,
       targetEl,
-      `松手后：「${draggedTitle}」${hasSubtree ? "子树" : ""}成为「${targetTitle}」的子节点${suffix}`
+      `松手后：「${draggedTitle}」${hasSubtree ? "子树" : ""}成为「${targetTitle}」的子节点${suffix}`,
+      direction
     );
   }
 
@@ -1754,7 +1778,8 @@ export class KmbFocusView extends ItemView {
     this.showDragPreview(
       event,
       tray,
-      `松手后：「${draggedTitle}」${hasSubtree ? "子树" : ""}移入未归类`
+      `松手后：「${draggedTitle}」${hasSubtree ? "子树" : ""}移入未归类`,
+      "up"
     );
   }
 
