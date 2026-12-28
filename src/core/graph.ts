@@ -1,5 +1,6 @@
 import { compareTitles } from "./links";
 import { normalizeHexColor } from "./color";
+import { normalizeOrder } from "./order";
 
 export type LinkStatus = "ok" | "missing" | "outside" | "self";
 
@@ -16,6 +17,7 @@ export interface RawNodeInput {
   aliases: string[];
   parentLinks: string[];
   color?: string | null;
+  order?: number | null;
 }
 
 export interface GraphNode {
@@ -27,6 +29,8 @@ export interface GraphNode {
   parentStatus: LinkStatus | null;
   /** 用户手动选择的节点颜色（#RRGGBB）；null 表示使用默认色。 */
   color: string | null;
+  /** 同父兄弟间的手动排序序号；null 表示按标题自然顺序。 */
+  order: number | null;
 }
 
 export type IssueKind =
@@ -72,6 +76,7 @@ export class KnowledgeGraph {
         parentLink: null,
         parentStatus: null,
         color: normalizeHexColor(input.color),
+        order: normalizeOrder(input.order),
       });
     }
 
@@ -165,6 +170,9 @@ export class KnowledgeGraph {
   private comparePaths(a: string, b: string): number {
     const nodeA = this.nodes.get(a);
     const nodeB = this.nodes.get(b);
+    const orderA = nodeA?.order ?? Number.POSITIVE_INFINITY;
+    const orderB = nodeB?.order ?? Number.POSITIVE_INFINITY;
+    if (orderA !== orderB) return orderA - orderB;
     return (
       compareTitles(nodeA?.title ?? a, nodeB?.title ?? b) ||
       a.localeCompare(b)

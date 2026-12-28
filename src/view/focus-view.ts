@@ -19,6 +19,7 @@ import {
 } from "../core/node-style";
 import { isInFolder } from "../core/paths";
 import { planNodeDetach, planParentChange } from "../core/relation";
+import { planSiblingMove } from "../core/order";
 import {
   searchKnowledgeNodes,
   type KnowledgeSearchHit,
@@ -60,6 +61,13 @@ interface CanvasBuild {
   notice?: string;
 }
 
+interface ReorderDropIntent {
+  parentPath: string;
+  orderedPaths: string[];
+  before: boolean;
+  orientation: "vertical" | "horizontal";
+}
+
 interface CenterViewSnapshot {
   centerPath: string;
   mode: ViewMode;
@@ -96,7 +104,6 @@ export class KmbFocusView extends ItemView {
   private dragGhostEl: HTMLElement | null = null;
   private dragPreviewOverlayEl: SVGSVGElement | null = null;
   private dragPreviewLineEl: SVGPathElement | null = null;
-  private dragPreviewLabelEl: HTMLElement | null = null;
   private measureCtx: CanvasRenderingContext2D | null = null;
   private measureFontFamily: string | null = null;
   private trayCollapsed = false;
@@ -1332,7 +1339,15 @@ export class KmbFocusView extends ItemView {
     button.addEventListener("dragover", (event) => {
       if (!this.hasNodeDrag(event)) return;
       const dragged = this.readDraggedNode(event);
-      if (!dragged || !this.canAcceptParentDrop(dragged, path)) {
+      if (!dragged) return;
+      const reorder = this.resolveReorderIntent(event, dragged, path, button, kind);
+      if (reorder) {
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        this.showInsertionPreview(button, reorder.before, reorder.orientation);
+        return;
+      }
+      if (!this.canAcceptParentDrop(dragged, path)) {
         if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
         this.clearDropTargets();
         this.clearDragPreview();
@@ -1340,7 +1355,7 @@ export class KmbFocusView extends ItemView {
       }
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-      this.showParentDropPreview(event, button, dragged, path);
+      this.showParentDropPreview(event, button, path);
     });
     button.addEventListener("dragleave", (event) => {
       const related = event.relatedTarget;
@@ -1351,7 +1366,15 @@ export class KmbFocusView extends ItemView {
     button.addEventListener("drop", (event) => {
       if (!this.hasNodeDrag(event)) return;
       const dragged = this.readDraggedNode(event);
-      if (!dragged || !this.canAcceptParentDrop(dragged, path)) {
+      if (!dragged) return;
+      const reorder = this.resolveReorderIntent(event, dragged, path, button, kind);
+      if (reorder) {
+        event.preventDefault();
+        this.endDragVisuals();
+        void this.plugin.reorderSiblings(reorder.parentPath, reorder.orderedPaths);
+        return;
+      }
+      if (!this.canAcceptParentDrop(dragged, path)) {
         this.clearDropTargets();
         this.clearDragPreview();
         return;
@@ -1645,39 +1668,27 @@ export class KmbFocusView extends ItemView {
     this.contentEl.append(svg);
     this.dragPreviewOverlayEl = svg;
     this.dragPreviewLineEl = line;
-    const label = createDiv("kmb-drag-preview-label");
-    label.hidden = true;
-    this.contentEl.append(label);
-    this.dragPreviewLabelEl = label;
   }
 
   private clearDragPreview(): void {
     this.dragPreviewLineEl?.setAttribute("d", "");
-    if (this.dragPreviewLabelEl) this.dragPreviewLabelEl.hidden = true;
   }
 
   private removeDragPreview(): void {
     this.dragPreviewOverlayEl?.remove();
     this.dragPreviewOverlayEl = null;
     this.dragPreviewLineEl = null;
-    this.dragPreviewLabelEl?.remove();
-    this.dragPreviewLabelEl = null;
   }
 
+  /** 只在目标边缘画一截短落点线（用于设父 / 移入未归类），不连向鼠标、不显示文字。 */
   private showDragPreview(
-    event: DragEvent,
     targetEl: HTMLElement,
-    labelText: string,
     direction: "left" | "right" | "up" | "down" = "down"
   ): void {
     this.ensureDragPreviewOverlay();
-    const svg = this.dragPreviewOverlayEl;
     const line = this.dragPreviewLineEl;
-    const label = this.dragPreviewLabelEl;
-    if (!svg || !line || !label) return;
+    if (!line) return;
     const contentRect = this.contentEl.getBoundingClientRect();
-    const x = event.clientX - contentRect.left;
-    const y = event.clientY - contentRect.top;
     const targetRect = targetEl.getBoundingClientRect();
     const targetLeft = targetRect.left - contentRect.left;
     const targetRight = targetRect.right - contentRect.left;
@@ -1708,79 +1719,110 @@ export class KmbFocusView extends ItemView {
       "d",
       `M ${sx.toFixed(1)} ${sy.toFixed(1)} L ${ex.toFixed(1)} ${ey.toFixed(1)}`
     );
-    label.hidden = false;
-    label.textContent = labelText;
-    const width = label.offsetWidth || 200;
-    const height = label.offsetHeight || 24;
-    const left = Math.min(
-      Math.max(8, x + 16),
-      Math.max(8, contentRect.width - width - 8)
-    );
-    const top = Math.min(
-      Math.max(8, y + 18),
-      Math.max(8, contentRect.height - height - 8)
-    );
-    label.style.left = `${left}px`;
-    label.style.top = `${top}px`;
+  }
+
+  /** 同父兄弟节点边缘：显示插入线（横排用竖线、竖排用横线）。 */
+  private showInsertionPreview(
+    targetEl: HTMLElement,
+    before: boolean,
+    orientation: "vertical" | "horizontal"
+  ): void {
+    this.ensureDragPreviewOverlay();
+    this.clearDropTargets();
+    const line = this.dragPreviewLineEl;
+    if (!line) return;
+    const contentRect = this.contentEl.getBoundingClientRect();
+    const rect = targetEl.getBoundingClientRect();
+    if (orientation === "horizontal") {
+      const x = (before ? rect.left : rect.right) - contentRect.left;
+      const y1 = rect.top - contentRect.top - 6;
+      const y2 = rect.bottom - contentRect.top + 6;
+      line.setAttribute(
+        "d",
+        `M ${x.toFixed(1)} ${y1.toFixed(1)} L ${x.toFixed(1)} ${y2.toFixed(1)}`
+      );
+    } else {
+      const y = (before ? rect.top : rect.bottom) - contentRect.top;
+      const x1 = rect.left - contentRect.left - 8;
+      const x2 = rect.right - contentRect.left + 8;
+      line.setAttribute(
+        "d",
+        `M ${x1.toFixed(1)} ${y.toFixed(1)} L ${x2.toFixed(1)} ${y.toFixed(1)}`
+      );
+    }
+  }
+
+  /** 判断当前指针是否在某个同父兄弟节点的边缘插入区。 */
+  private resolveReorderIntent(
+    event: DragEvent,
+    dragged: string,
+    targetPath: string,
+    targetEl: HTMLElement,
+    kind: NodeKind
+  ): ReorderDropIntent | null {
+    if (kind !== "child" && kind !== "sibling" && kind !== "global") return null;
+    if (dragged === targetPath) return null;
+    const graph = this.plugin.graph;
+    const parentPath = graph.getParent(targetPath);
+    if (!parentPath || graph.getParent(dragged) !== parentPath) return null;
+    const rect = targetEl.getBoundingClientRect();
+    const orientation: "vertical" | "horizontal" = kind === "child" ? "horizontal" : "vertical";
+    let before = false;
+    if (orientation === "horizontal") {
+      const ratio = (event.clientX - rect.left) / Math.max(1, rect.width);
+      if (ratio > 0.28 && ratio < 0.72) return null;
+      before = ratio <= 0.28;
+    } else {
+      const ratio = (event.clientY - rect.top) / Math.max(1, rect.height);
+      if (ratio > 0.28 && ratio < 0.72) return null;
+      before = ratio <= 0.28;
+    }
+    const moved = planSiblingMove(graph.getChildren(parentPath), dragged, targetPath, before);
+    if (!moved) return null;
+    return {
+      parentPath,
+      orderedPaths: moved.orderedPaths,
+      before,
+      orientation,
+    };
   }
 
   private showParentDropPreview(
     event: DragEvent,
     targetEl: HTMLElement,
-    dragged: string,
     targetPath: string
   ): void {
     this.clearDropTargets();
     targetEl.addClass("is-drop-target");
-    const draggedTitle = this.plugin.graph.get(dragged)?.title ?? dragged;
-    const targetTitle = this.plugin.graph.get(targetPath)?.title ?? targetPath;
-    const hasSubtree = this.draggingSubtreePaths.size > 1;
-    let suffix = "";
     let direction: "left" | "right" | "up" | "down" = "down";
     if (this.mode === "focus") {
       const center = this.plugin.getCenterPath();
       if (targetPath === center) {
-        suffix = " · 落到下方「子」区";
         direction = "down";
       }
       else if (center && this.plugin.graph.getParent(center) === targetPath) {
-        suffix = " · 落到「兄弟」区";
         direction = "right";
       }
     } else {
       const wrapper = targetEl.closest<HTMLElement>(".kmb-global-node");
       if (wrapper?.classList.contains("kmb-global-side-left")) {
-        suffix = " · 落在左侧";
         direction = "left";
       } else if (wrapper?.classList.contains("kmb-global-side-right")) {
-        suffix = " · 落在右侧";
         direction = "right";
       } else {
         const rect = targetEl.getBoundingClientRect();
         direction = event.clientX < rect.left + rect.width / 2 ? "left" : "right";
       }
     }
-    this.showDragPreview(
-      event,
-      targetEl,
-      `松手后：「${draggedTitle}」${hasSubtree ? "子树" : ""}成为「${targetTitle}」的子节点${suffix}`,
-      direction
-    );
+    this.showDragPreview(targetEl, direction);
   }
 
-  private showTrayDropPreview(event: DragEvent, dragged: string): void {
+  private showTrayDropPreview(): void {
     const tray = this.trayEl;
     if (!tray) return;
     this.clearDropTargets();
     tray.addClass("is-drop-target");
-    const draggedTitle = this.plugin.graph.get(dragged)?.title ?? dragged;
-    const hasSubtree = this.draggingSubtreePaths.size > 1;
-    this.showDragPreview(
-      event,
-      tray,
-      `松手后：「${draggedTitle}」${hasSubtree ? "子树" : ""}移入未归类`,
-      "up"
-    );
+    this.showDragPreview(tray, "up");
   }
 
   private clearDropTargets(): void {
@@ -1831,7 +1873,7 @@ export class KmbFocusView extends ItemView {
       }
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-      this.showTrayDropPreview(event, dragged);
+      this.showTrayDropPreview();
     });
     tray.addEventListener("dragleave", (event) => {
       const related = event.relatedTarget;

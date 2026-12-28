@@ -263,12 +263,9 @@ export function buildGlobalLayout(
     if (side === "left") leftWeight += sideWeight(branch);
     else rightWeight += sideWeight(branch);
   }
-  const leftBranches = orderedBranches
-    .filter((branch) => branch.side === "left")
-    .sort((a, b) => compareDraftTitles(graph, a, b));
-  const rightBranches = orderedBranches
-    .filter((branch) => branch.side === "right")
-    .sort((a, b) => compareDraftTitles(graph, a, b));
+  // 保留 graph.getChildren 的顺序（同父兄弟自定义顺序），左右两侧只做过滤。
+  const leftBranches = orderedBranches.filter((branch) => branch.side === "left");
+  const rightBranches = orderedBranches.filter((branch) => branch.side === "right");
 
   const collected: DraftNode[] = [rootDraft];
   const layoutBranch = (node: DraftNode, x: number, yCenter: number): void => {

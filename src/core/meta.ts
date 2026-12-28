@@ -1,5 +1,6 @@
 import { flattenStrings, normalizeLinkText } from "./links";
 import { normalizeHexColor } from "./color";
+import { normalizeOrder } from "./order";
 
 export interface RawNodeMeta {
   path: string;
@@ -9,6 +10,8 @@ export interface RawNodeMeta {
   parentLinks: string[];
   /** 用户手动选择的节点颜色（#RRGGBB）；未设置 / 非法为 null。 */
   color: string | null;
+  /** 同父兄弟间的手动排序序号；未设置 / 非法为 null。 */
+  order: number | null;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -45,5 +48,6 @@ export function rawMetaFromFrontmatter(path: string, frontmatter: unknown): RawN
     aliases: parseAliases(fm),
     parentLinks,
     color: normalizeHexColor(fm.kmb_color),
+    order: normalizeOrder(fm.kmb_order),
   };
 }

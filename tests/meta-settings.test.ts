@@ -35,6 +35,13 @@ describe("frontmatter 读取（单父）", () => {
     expect(rawMetaFromFrontmatter("A.md", { kmb_color: "red" }).color).toBeNull();
     expect(rawMetaFromFrontmatter("A.md", {}).color).toBeNull();
   });
+
+  it("读取 kmb_order 数字属性，非法值忽略", () => {
+    expect(rawMetaFromFrontmatter("A.md", { kmb_order: 20 }).order).toBe(20);
+    expect(rawMetaFromFrontmatter("A.md", { kmb_order: "30" }).order).toBe(30);
+    expect(rawMetaFromFrontmatter("A.md", { kmb_order: "x" }).order).toBeNull();
+    expect(rawMetaFromFrontmatter("A.md", {}).order).toBeNull();
+  });
 });
 
 describe("设置归一化与根路径", () => {

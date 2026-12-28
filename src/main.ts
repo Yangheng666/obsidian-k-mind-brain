@@ -12,6 +12,7 @@ import { KMB_ICON, KMB_PLUGIN_ID, KMB_VIEW_TYPE } from "./constants";
 import { KnowledgeGraph, type GraphIssue, type RawNodeInput } from "./core/graph";
 import { rawMetaFromFrontmatter } from "./core/meta";
 import { normalizeHexColor } from "./core/color";
+import { normalizeOrder, orderValueForIndex } from "./core/order";
 import {
   buildLinkZoneItems,
   buildNativeLinkIndex,
@@ -343,6 +344,7 @@ export default class KMindBrainPlugin extends Plugin {
         aliases: meta.aliases,
         parentLinks: meta.parentLinks,
         color: meta.color,
+        order: meta.order,
       };
     });
 
@@ -662,6 +664,75 @@ export default class KMindBrainPlugin extends Plugin {
       return true;
     } catch (error) {
       new Notice(`K-Mind-Brain：设置节点颜色失败（${this.errorMessage(error)}）`);
+      return false;
+    }
+  }
+
+  /** 同父兄弟拖拽排序：写入 / 更新整组 kmb_order（10、20、30…），失败时回滚。 */
+  async reorderSiblings(parentPath: string, orderedPaths: string[]): Promise<boolean> {
+    if (!this.graph.has(parentPath)) {
+      new Notice("K-Mind-Brain：找不到父节点，无法排序");
+      return false;
+    }
+    const children = this.graph.getChildren(parentPath);
+    const currentSet = new Set(children);
+    if (
+      orderedPaths.length !== children.length ||
+      new Set(orderedPaths).size !== orderedPaths.length ||
+      orderedPaths.some((path) => !currentSet.has(path))
+    ) {
+      new Notice("K-Mind-Brain：兄弟顺序已变化，请重试");
+      return false;
+    }
+    const changes = orderedPaths
+      .map((path, index) => ({ path, order: orderValueForIndex(index) }))
+      .filter((change) => (this.graph.get(change.path)?.order ?? null) !== change.order);
+    if (changes.length === 0) return true;
+
+    const snapshots: { path: string; previous: unknown }[] = [];
+    try {
+      for (const change of changes) {
+        const file = this.app.vault.getAbstractFileByPath(change.path);
+        if (!(file instanceof TFile)) throw new Error(`找不到笔记：${change.path}`);
+        const raw = this.app.metadataCache.getFileCache(file)?.frontmatter?.kmb_order;
+        snapshots.push({
+          path: change.path,
+          previous: raw === undefined ? undefined : cloneFrontmatterValue(raw),
+        });
+      }
+      for (const change of changes) {
+        const file = this.app.vault.getAbstractFileByPath(change.path);
+        if (!(file instanceof TFile)) throw new Error(`找不到笔记：${change.path}`);
+        await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+          frontmatter.kmb_order = change.order;
+        });
+      }
+      for (const change of changes) {
+        await this.waitForFrontmatter(
+          change.path,
+          (frontmatter) => normalizeOrder(frontmatter?.kmb_order) === change.order
+        );
+      }
+      this.rebuildGraph();
+      return true;
+    } catch (error) {
+      for (const snapshot of [...snapshots].reverse()) {
+        const file = this.app.vault.getAbstractFileByPath(snapshot.path);
+        if (!(file instanceof TFile)) continue;
+        try {
+          await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+            if (snapshot.previous === undefined || snapshot.previous === null) {
+              delete frontmatter.kmb_order;
+            } else {
+              frontmatter.kmb_order = cloneFrontmatterValue(snapshot.previous);
+            }
+          });
+        } catch (rollbackError) {
+          console.error("[K-Mind-Brain] 排序回滚失败", snapshot.path, rollbackError);
+        }
+      }
+      this.rebuildGraph();
+      new Notice(`K-Mind-Brain：排序写入失败（${this.errorMessage(error)}）`);
       return false;
     }
   }

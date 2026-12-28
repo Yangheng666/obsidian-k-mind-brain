@@ -968,22 +968,6 @@ body.theme-dark .kmb-zone-label {
   }
 }
 
-.kmb-drag-preview-label {
-  position: absolute;
-  z-index: 41;
-  max-width: 280px;
-  padding: 2px 6px;
-  border: 1px solid var(--interactive-accent);
-  border-radius: 5px;
-  background: var(--background-primary);
-  color: var(--text-normal);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35);
-  font-size: 11px;
-  line-height: 1.4;
-  white-space: nowrap;
-  pointer-events: none;
-}
-
 .kmb-drag-ghost {
   display: flex;
   flex-direction: column;
