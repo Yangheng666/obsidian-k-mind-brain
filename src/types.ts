@@ -1,43 +1,26 @@
-export type GlobalDepth = 2 | 3 | -1;
+export const KMB_DATA_SCHEMA_VERSION = 2;
+
+/** 通过视图删除笔记前的提醒方式。 */
+export type DeleteReminderMode = "always" | "batch" | "never";
 
 export interface KmbSettings {
-  /** 知识区文件夹（Vault 相对路径，不含首尾斜杠）。 */
+  /** 知识区文件夹（Vault 相对路径，含子文件夹）。 */
   knowledgeFolder: string;
   /** 根笔记路径；空字符串表示使用默认 <知识区>/<文件夹同名>.md。 */
   rootPath: string;
-  /** 新笔记子文件夹（相对知识区，可留空）。 */
-  newNoteSubfolder: string;
   /** 聚焦视图每区默认显示上限。 */
   areaLimit: number;
-  /** 全局视图默认层数。 */
-  globalDefaultDepth: GlobalDepth;
-  /** 是否在聚焦视图显示 Obsidian 原生链接分组。 */
-  showObsidianLinks: boolean;
-  /** 活跃笔记变化时是否同步中心（默认关）。 */
-  syncCenterWithActive: boolean;
+  /** 删除提醒：always 每次提醒 / batch 仅一次删除多个节点时提醒 / never 不提醒。 */
+  deleteReminder: DeleteReminderMode;
 }
 
 export interface KmbUiState {
+  /** 当前中心笔记路径；空字符串表示回退到根笔记。 */
   centerPath: string;
-  mode: "focus" | "global";
-  globalDepth: GlobalDepth;
-  collapsed: string[];
-  locallyExpanded: string[];
-  zoom: number;
-  trayCollapsed: boolean;
-  problemsOpen: boolean;
 }
 
 export interface KmbData {
   schemaVersion: number;
   settings: KmbSettings;
   ui: KmbUiState;
-}
-
-export const KMB_DATA_SCHEMA_VERSION = 1;
-
-export interface TargetPickerOptions {
-  title: string;
-  candidates: { path: string; title: string; subtitle?: string }[];
-  onPick: (path: string) => void;
 }

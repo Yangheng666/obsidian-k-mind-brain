@@ -9,148 +9,114 @@ import {
 } from "obsidian";
 
 import { KMB_ICON, KMB_PLUGIN_ID, KMB_VIEW_TYPE } from "./constants";
-import { KnowledgeGraph, type GraphEdit, type GraphNode, type KmbFieldEdit } from "./core/graph";
-import { linkTextForPath, sanitizeNoteTitle, toWikilink, uniqueNotePath } from "./core/links";
-import { rawMetaFromFrontmatter, type RawNodeMeta } from "./core/meta";
-import { NativeLinkIndex, type NativeLink } from "./core/native-links";
+import { KnowledgeGraph, type GraphIssue, type RawNodeInput } from "./core/graph";
+import { rawMetaFromFrontmatter } from "./core/meta";
 import {
-  planAddReuseParent,
-  planDisconnectPrimaryParent,
-  planDisconnectRelated,
-  planDisconnectReuseParent,
-  planDeletionCoordination,
-  planRepair,
-  planRelationAction,
-  planSetPrimaryParent,
-  type DeletionPlan,
-  type OperationContext,
-  type PlanStep,
-  type WritePlan,
-} from "./core/operations";
+  buildLinkZoneItems,
+  buildNativeLinkIndex,
+  NativeLinkIndex,
+  type NativeLinkEntry,
+} from "./core/native-links";
+import {
+  caseInsensitivePathExists,
+  flattenStrings,
+  linkTextForPath,
+  normalizeLinkText,
+  sanitizeNoteTitle,
+  toWikilink,
+  uniqueNotePath,
+} from "./core/links";
 import {
   dirname,
   isInFolder,
-  newNotePath,
-  normalizeFolderPath,
-  titleFromPath,
 } from "./core/paths";
-import { SearchIndex } from "./core/search";
-import { KMBSettingTab } from "./settings-tab";
+import {
+  planNodeDetach,
+  planParentChange,
+  planRelationAction,
+  type RelationAction,
+  type RelationExecutionResult,
+  type RelationPlanContext,
+  type RelationStep,
+} from "./core/relation";
+import { KmbSettingTab } from "./settings-tab";
 import { effectiveRootPath, normalizeKmbData } from "./settings";
-import type { GlobalDepth, KmbData, TargetPickerOptions } from "./types";
-import { HelpModal, RenameFallbackModal } from "./modals";
-import { KMBView } from "./view/kmb-view";
+import type { KmbData, KmbSettings } from "./types";
+import { KmbFocusView } from "./view/focus-view";
+import { KmbRelationModal } from "./view/relation-modal";
+import { confirmDialog } from "./view/confirm-modal";
 
-type RenameRef = { source: string; field: "kmb_parent" | "kmb_reuse" | "kmb_related"; link: string };
+type SettingsOpener = {
+  open?: () => void;
+  openTabById?: (id: string) => void;
+};
 
-interface FileManagerWithPrompt {
-  promptForFileRename?: (file: TAbstractFile) => void | Promise<void>;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-/** 把字段编辑写入 Obsidian frontmatter 对象；未涉及字段保持不动。 */
-export function applyEditToFrontmatter(fm: Record<string, unknown>, edit: KmbFieldEdit): void {
-  if (edit.parent !== undefined) {
-    if (edit.parent === null) delete fm.kmb_parent;
-    else fm.kmb_parent = toWikilink(edit.parent);
-  }
-  if (edit.reuse !== undefined) {
-    if (edit.reuse === null || edit.reuse.length === 0) delete fm.kmb_reuse;
-    else fm.kmb_reuse = edit.reuse.map((link) => toWikilink(link));
-  }
-  if (edit.related !== undefined) {
-    if (edit.related === null || edit.related.length === 0) delete fm.kmb_related;
-    else fm.kmb_related = edit.related.map((link) => toWikilink(link));
-  }
-  if (edit.order !== undefined) {
-    if (edit.order === null) delete fm.kmb_order;
-    else fm.kmb_order = edit.order;
-  }
-  if (edit.type !== undefined) {
-    if (edit.type === null) delete fm.kmb_type;
-    else fm.kmb_type = edit.type;
-  }
-}
-
-function metaMatchesNode(node: GraphNode | undefined, meta: RawNodeMeta): boolean {
-  if (!node) return false;
-  if (node.title !== meta.title) return false;
-  if (node.order !== meta.order) return false;
-  if (node.type !== meta.type) return false;
-  if ((node.parent?.link ?? null) !== (meta.parent ?? null)) return false;
-  if (node.reuse.length !== meta.reuse.length) return false;
-  if (node.related.length !== meta.related.length) return false;
-  if (node.aliases.length !== meta.aliases.length) return false;
-  for (let i = 0; i < node.reuse.length; i += 1) if (node.reuse[i].link !== meta.reuse[i]) return false;
-  for (let i = 0; i < node.related.length; i += 1) if (node.related[i].link !== meta.related[i]) return false;
-  for (let i = 0; i < node.aliases.length; i += 1) if (node.aliases[i] !== meta.aliases[i]) return false;
-  return true;
-}
-
-interface WriteSnapshot {
+interface ParentWriteSnapshot {
   path: string;
   created: boolean;
-  previous: Record<string, unknown>;
+  previousParent: unknown;
 }
 
-const FIELD_YAML_KEYS: [keyof KmbFieldEdit, string][] = [
-  ["parent", "kmb_parent"],
-  ["reuse", "kmb_reuse"],
-  ["related", "kmb_related"],
-  ["order", "kmb_order"],
-  ["type", "kmb_type"],
-];
+interface ObsidianCommandLike {
+  callback?: (...args: unknown[]) => unknown;
+}
+
+interface ObsidianCommandsRegistry {
+  commands?: Record<string, ObsidianCommandLike>;
+}
 
 function cloneFrontmatterValue(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map((entry) => cloneFrontmatterValue(entry));
-  if (value && typeof value === "object") {
-    const out: Record<string, unknown> = {};
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      out[key] = cloneFrontmatterValue(entry);
-    }
-    return out;
-  }
-  return value;
+  if (value === undefined) return undefined;
+  return JSON.parse(JSON.stringify(value)) as unknown;
 }
 
 export default class KMindBrainPlugin extends Plugin {
-  data: KmbData = normalizeKmbData(null);
-  graph: KnowledgeGraph = new KnowledgeGraph(() => null);
-  searchIndex = new SearchIndex();
-  linkIndex = new NativeLinkIndex();
-  selectedPath: string | null = null;
-  ready = false;
-  nativeLinksReady = false;
+  data!: KmbData;
+  graph!: KnowledgeGraph;
+  linkIndex: NativeLinkIndex = new NativeLinkIndex();
 
-  private saveChain: Promise<void> = Promise.resolve();
-  private reindexTimer: number | null = null;
-  private nativeLinksTimer: number | null = null;
-  private initialResolved = false;
+  private rebuildTimer: number | null = null;
+  private restoreHelpCallback: (() => void) | null = null;
+  private graphReady = false;
 
   override async onload(): Promise<void> {
     this.data = normalizeKmbData(await this.loadData());
-    this.registerView(KMB_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KMBView(leaf, this));
+    this.graph = new KnowledgeGraph(this.getRootPath(), [], () => ({
+      status: "missing",
+      path: null,
+    }));
+
+    this.registerView(KMB_VIEW_TYPE, (leaf: WorkspaceLeaf) => new KmbFocusView(leaf, this));
     this.addRibbonIcon(KMB_ICON, "K-Mind-Brain：打开知识区视图", () => {
-      void this.activateView("sidebar");
+      void this.activateView();
     });
-    this.addSettingTab(new KMBSettingTab(this.app, this));
-    this.registerCommands();
+    this.addCommand({
+      id: "open-view",
+      name: "打开知识区聚焦视图（右侧栏）",
+      callback: () => {
+        void this.activateView();
+      },
+    });
+    this.addSettingTab(new KmbSettingTab(this.app, this));
     this.registerEvents();
+    this.installF1HelpGuard();
+
     this.app.workspace.onLayoutReady(() => {
-      void this.initialize();
+      this.rebuildGraph();
     });
   }
 
   override onunload(): void {
-    if (this.reindexTimer !== null) window.clearTimeout(this.reindexTimer);
-    if (this.nativeLinksTimer !== null) window.clearTimeout(this.nativeLinksTimer);
+    this.restoreHelpCallback?.();
+    this.restoreHelpCallback = null;
+    if (this.rebuildTimer !== null) {
+      window.clearTimeout(this.rebuildTimer);
+      this.rebuildTimer = null;
+    }
     this.app.workspace.detachLeavesOfType(KMB_VIEW_TYPE);
   }
 
-  // ── 基础状态 ──────────────────────────────────────────────────────────────
+  // ── 设置与路径 ────────────────────────────────────────────────────────────
 
   getKnowledgeFolder(): string {
     return this.data.settings.knowledgeFolder;
@@ -160,813 +126,696 @@ export default class KMindBrainPlugin extends Plugin {
     return effectiveRootPath(this.data);
   }
 
-  folderExists(): boolean {
-    const folder = this.getKnowledgeFolder();
-    if (!folder) return false;
-    const target = this.app.vault.getAbstractFileByPath(folder);
-    return target instanceof TFolder;
+  isGraphReady(): boolean {
+    return this.graphReady;
   }
 
-  hasRoot(): boolean {
-    return this.graph.has(this.getRootPath());
-  }
-
-  titleOfPath(path: string): string {
-    return this.graph.get(path)?.title ?? titleFromPath(path);
-  }
-
-  operationContext(): OperationContext {
-    return {
-      linkFor: (targetPath) => this.linkFor(targetPath),
-      newNotePath: (title) => this.newNotePath(title),
-    };
-  }
-
-  linkFor(targetPath: string): string {
-    const paths: string[] = [];
-    for (const file of this.app.vault.getMarkdownFiles()) paths.push(file.path);
-    return linkTextForPath(targetPath, paths);
-  }
-
-  newNotePath(title: string): string {
-    const safe = sanitizeNoteTitle(title);
-    const folder = this.getKnowledgeFolder();
-    const base = newNotePath(folder, this.data.settings.newNoteSubfolder, safe).replace(/\.md$/i, "");
-    return uniqueNotePath(base, (candidate) => this.app.vault.getAbstractFileByPath(candidate) !== null);
-  }
-
-  getTFile(path: string): TFile | null {
-    const file = this.app.vault.getAbstractFileByPath(path);
-    return file instanceof TFile ? file : null;
-  }
-
-  persist(): Promise<void> {
-    const write = async (): Promise<void> => {
-      try {
-        await this.saveData(this.data);
-      } catch (error) {
-        new Notice(`K-Mind-Brain：无法保存插件数据（${errorMessage(error)}）`, 6000);
-      }
-    };
-    this.saveChain = this.saveChain.then(write, write);
-    return this.saveChain;
-  }
-
-  private notify(message: string, timeout = 3000): void {
-    new Notice(`K-Mind-Brain：${message}`, timeout);
-  }
-
-  // ── 初始化与索引 ──────────────────────────────────────────────────────────
-
-  async initialize(): Promise<void> {
-    try {
-      this.initialResolved = false;
-      await this.rebuildIndex();
-      this.ready = true;
-      this.ensureCenterValid();
-      this.refreshViews();
-      this.scheduleNativeLinksRebuild(60);
-    } catch (error) {
-      this.notify(`初始化失败：${errorMessage(error)}`, 8000);
-      console.error("[K-Mind-Brain] initialize failed", error);
+  async activateView(): Promise<KmbFocusView | null> {
+    const existing = this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE);
+    let leaf: WorkspaceLeaf | null = existing[0] ?? null;
+    if (!leaf) {
+      leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getRightLeaf(true);
     }
-  }
-
-  private resolveLink(link: string, sourcePath: string): { path: string; inArea: boolean } | null {
-    const dest = this.app.metadataCache.getFirstLinkpathDest(link, sourcePath);
-    if (!dest) return null;
-    const inArea =
-      dest.extension.toLowerCase() === "md" && isInFolder(dest.path, this.getKnowledgeFolder());
-    return { path: dest.path, inArea };
-  }
-
-  async rebuildIndex(): Promise<void> {
-    const folder = this.getKnowledgeFolder();
-    const rootPath = this.getRootPath();
-    const graph = new KnowledgeGraph((link, source) => this.resolveLink(link, source), rootPath);
-    if (folder) {
-      for (const file of this.app.vault.getMarkdownFiles()) {
-        if (!isInFolder(file.path, folder)) continue;
-        const cache = this.app.metadataCache.getFileCache(file);
-        graph.upsertNode(rawMetaFromFrontmatter(file.path, cache?.frontmatter));
-      }
+    if (!leaf) {
+      new Notice("K-Mind-Brain：无法打开右侧栏视图");
+      return null;
     }
-    graph.resolveAllLinks();
-    graph.rebuildDerived();
-    this.graph = graph;
-    this.searchIndex.rebuild(graph);
-    if (this.selectedPath !== null && !graph.has(this.selectedPath)) this.selectedPath = null;
-    this.ensureCenterValid();
-    this.refreshViews();
-  }
-
-  private ensureCenterValid(persist = true): boolean {
-    const current = this.data.ui.centerPath;
-    if (current && this.graph.has(current)) return false;
-    const root = this.getRootPath();
-    let next = "";
-    if (root && this.graph.has(root)) next = root;
-    if (next === current) return false;
-    this.data.ui.centerPath = next;
-    if (persist) void this.persist();
-    return true;
-  }
-
-  private refreshWithCenter(): void {
-    this.ensureCenterValid();
-    this.refreshViews();
+    await leaf.setViewState({ type: KMB_VIEW_TYPE, active: true });
+    this.app.workspace.revealLeaf(leaf);
+    return leaf.view instanceof KmbFocusView ? leaf.view : null;
   }
 
   refreshViews(): void {
     for (const leaf of this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE)) {
-      if (leaf.view instanceof KMBView) leaf.view.requestRender();
+      if (leaf.view instanceof KmbFocusView) leaf.view.refresh();
     }
   }
 
-  /** 只更新选中高亮，不重建视图（避免滚动位置跳动）。 */
-  updateSelectionViews(): void {
-    for (const leaf of this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE)) {
-      if (leaf.view instanceof KMBView) leaf.view.updateSelection();
+  async updateSettings(patch: Partial<KmbSettings>): Promise<void> {
+    const previousFolder = this.getKnowledgeFolder();
+    const previousRoot = this.getRootPath();
+    const next = normalizeKmbData({
+      ...this.data,
+      settings: { ...this.data.settings, ...patch },
+      ui: this.data.ui,
+    });
+    if (previousFolder !== next.settings.knowledgeFolder || previousRoot !== effectiveRootPath(next)) {
+      next.ui.centerPath = "";
+    }
+    this.data = next;
+    await this.persist();
+    this.rebuildGraph();
+  }
+
+  openSettings(): void {
+    const setting = (this.app as unknown as { setting?: SettingsOpener }).setting;
+    setting?.open?.();
+    setting?.openTabById?.(KMB_PLUGIN_ID);
+  }
+
+  async createRootNote(): Promise<void> {
+    const rootPath = this.getRootPath();
+    if (!rootPath) {
+      new Notice("K-Mind-Brain：请先在设置中填写知识区文件夹");
+      return;
+    }
+    const folder = this.getKnowledgeFolder();
+    if (!isInFolder(rootPath, folder)) {
+      new Notice("K-Mind-Brain：根笔记必须位于知识区文件夹内");
+      return;
+    }
+    const existing = this.app.vault.getAbstractFileByPath(rootPath);
+    if (existing instanceof TFile) {
+      new Notice("K-Mind-Brain：根笔记已存在");
+      return;
+    }
+
+    if (folder && !this.app.vault.getAbstractFileByPath(folder)) {
+      try {
+        await this.app.vault.createFolder(folder);
+      } catch (error) {
+        new Notice(`K-Mind-Brain：无法创建知识区文件夹（${this.errorMessage(error)}）`);
+        return;
+      }
+    }
+    try {
+      await this.ensureFolderForPath(rootPath);
+      await this.app.vault.create(rootPath, "");
+      this.rebuildGraph();
+      new Notice(`K-Mind-Brain：已创建根笔记 ${rootPath}`);
+    } catch (error) {
+      new Notice(`K-Mind-Brain：无法创建根笔记（${this.errorMessage(error)}）`);
     }
   }
 
-  scheduleFullReindex(delay = 140): void {
-    if (this.reindexTimer !== null) window.clearTimeout(this.reindexTimer);
-    this.reindexTimer = window.setTimeout(() => {
-      this.reindexTimer = null;
-      void this.rebuildIndex().then(() => {
-        this.refreshViews();
-        this.scheduleNativeLinksRebuild();
-      });
-    }, delay);
+  private errorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
   }
 
-  // ── Obsidian 原生链接索引 ─────────────────────────────────────────────────
-
-  private extractNativeLinks(file: TFile): NativeLink[] {
-    const cache = this.app.metadataCache.getFileCache(file);
-    const links: NativeLink[] = [];
-    for (const link of cache?.links ?? []) {
-      const dest = this.app.metadataCache.getFirstLinkpathDest(link.link, file.path);
-      links.push({ raw: link.link, target: dest ? dest.path : null });
-    }
-    return links;
-  }
-
-  scheduleNativeLinksRebuild(delay = 150): void {
-    if (this.nativeLinksTimer !== null) window.clearTimeout(this.nativeLinksTimer);
-    this.nativeLinksTimer = window.setTimeout(() => {
-      this.nativeLinksTimer = null;
-      this.rebuildNativeLinks();
-    }, delay);
-  }
-
-  rebuildNativeLinks(): void {
-    const index = new NativeLinkIndex();
-    for (const file of this.app.vault.getMarkdownFiles()) {
-      index.setFileLinks(file.path, this.extractNativeLinks(file));
-    }
-    this.linkIndex = index;
-    this.nativeLinksReady = true;
-    this.refreshViews();
-  }
-
-  // ── 事件 ──────────────────────────────────────────────────────────────────
+  // ── 结构索引 ──────────────────────────────────────────────────────────────
 
   private registerEvents(): void {
-    this.registerEvent(
-      this.app.vault.on("create", (file) => {
-        void this.onVaultCreate(file);
-      })
-    );
-    this.registerEvent(
-      this.app.vault.on("delete", (file) => {
-        this.onVaultDelete(file);
-      })
-    );
-    this.registerEvent(
-      this.app.vault.on("rename", (file, oldPath) => {
-        void this.onVaultRename(file, oldPath);
-      })
-    );
+    const isZonePath = (path: string): boolean =>
+      isInFolder(path, this.getKnowledgeFolder()) && path.toLowerCase().endsWith(".md");
+
     this.registerEvent(
       this.app.metadataCache.on("changed", (file) => {
-        this.onMetadataChanged(file);
+        if (isZonePath(file.path)) this.scheduleRebuild();
       })
     );
     this.registerEvent(
       this.app.metadataCache.on("resolved", () => {
-        this.onMetadataResolved();
+        this.scheduleRebuild();
       })
     );
     this.registerEvent(
-      this.app.workspace.on("file-open", (file) => {
-        this.onFileOpen(file);
+      this.app.vault.on("create", (file: TAbstractFile) => {
+        if (isZonePath(file.path)) this.scheduleRebuild();
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("delete", (file: TAbstractFile) => {
+        const centerPath = this.data.ui.centerPath;
+        const centerAffected =
+          file instanceof TFolder
+            ? centerPath === file.path || centerPath.startsWith(`${file.path}/`)
+            : centerPath === file.path;
+        if (centerAffected) {
+          this.data.ui.centerPath = "";
+          void this.persist();
+        }
+        const affectsZone =
+          file instanceof TFolder
+            ? this.getKnowledgeFolder() === file.path ||
+              this.getKnowledgeFolder().startsWith(`${file.path}/`) ||
+              isInFolder(file.path, this.getKnowledgeFolder())
+            : isZonePath(file.path);
+        if (affectsZone) this.scheduleRebuild();
+      })
+    );
+    this.registerEvent(
+      this.app.vault.on("rename", (file: TAbstractFile, oldPath: string) => {
+        let dataChanged = false;
+        if (this.data.ui.centerPath === oldPath) {
+          this.data.ui.centerPath = file.path;
+          dataChanged = true;
+        }
+        if (this.data.settings.rootPath === oldPath) {
+          this.data.settings.rootPath = file.path;
+          dataChanged = true;
+        } else if (this.data.settings.rootPath === "" && this.getRootPath() === oldPath) {
+          this.data.settings.rootPath = file.path;
+          dataChanged = true;
+        }
+        const oldInZone = isZonePath(oldPath);
+        const newInZone = file instanceof TFile && isZonePath(file.path);
+        const childPaths = oldInZone && newInZone ? this.graph.getChildren(oldPath) : [];
+        if (dataChanged) void this.persist();
+        if (childPaths.length > 0) {
+          void this.repairRenamedParentLinks(childPaths, file.path);
+        }
+        if (oldInZone || newInZone) this.scheduleRebuild();
       })
     );
   }
 
-  private onVaultCreate(file: TAbstractFile): void {
-    if (!this.ready) return;
-    if (file instanceof TFolder) {
-      if (file.path === this.getKnowledgeFolder()) this.refreshViews();
-      return;
-    }
-    if (!(file instanceof TFile)) return;
-    const folder = this.getKnowledgeFolder();
-    if (file.extension.toLowerCase() === "md") {
-      if (isInFolder(file.path, folder)) {
-        const cache = this.app.metadataCache.getFileCache(file);
-        this.graph.upsertNode(rawMetaFromFrontmatter(file.path, cache?.frontmatter));
-        this.graph.resolveAllLinks();
-        this.graph.rebuildDerived();
-        this.searchIndex.rebuild(this.graph);
-        this.refreshWithCenter();
-      } else {
-        // 区外笔记出现可能改变 kmb_* 链接的解析结果
-        this.graph.resolveAllLinks();
-        this.graph.rebuildDerived();
-        this.refreshWithCenter();
-      }
-    }
-    this.scheduleNativeLinksRebuild();
-  }
-
-  private onVaultDelete(file: TAbstractFile): void {
-    if (!this.ready) return;
-    if (file instanceof TFolder) {
-      const prefix = `${file.path}/`;
-      let changed = false;
-      for (const node of this.graph.nodeList()) {
-        if (node.path === file.path || node.path.startsWith(prefix)) {
-          this.graph.removeNode(node.path);
-          changed = true;
-        }
-      }
-      if (changed) {
-        this.searchIndex.rebuild(this.graph);
-      }
-      if (this.selectedPath !== null && !this.graph.has(this.selectedPath)) this.selectedPath = null;
-      this.graph.resolveAllLinks();
-      this.graph.rebuildDerived();
-      this.refreshWithCenter();
-      this.scheduleNativeLinksRebuild();
-      return;
-    }
-    if (file instanceof TFile) {
-      const inArea = isInFolder(file.path, this.getKnowledgeFolder());
-      if (inArea) {
-        this.graph.removeNode(file.path);
-        this.searchIndex.rebuild(this.graph);
-      }
-      if (this.selectedPath === file.path) this.selectedPath = null;
-      this.graph.resolveAllLinks();
-      this.graph.rebuildDerived();
-      this.refreshWithCenter();
-      this.scheduleNativeLinksRebuild();
-    }
-  }
-
-  private onMetadataChanged(file: TFile): void {
-    if (!this.ready) return;
-    if (file.extension.toLowerCase() === "md") {
-      this.linkIndex.setFileLinks(file.path, this.extractNativeLinks(file));
-    }
-    if (!isInFolder(file.path, this.getKnowledgeFolder())) return;
-    const cache = this.app.metadataCache.getFileCache(file);
-    const meta = rawMetaFromFrontmatter(file.path, cache?.frontmatter);
-    const node = this.graph.get(file.path);
-    if (node && metaMatchesNode(node, meta)) return;
-    this.graph.upsertNode(meta);
-    this.graph.rebuildDerived();
-    this.searchIndex.rebuild(this.graph);
-    this.refreshWithCenter();
-  }
-
-  private onMetadataResolved(): void {
-    if (!this.ready || this.initialResolved) return;
-    this.initialResolved = true;
-    this.graph.resolveAllLinks();
-    this.graph.rebuildDerived();
-    this.searchIndex.rebuild(this.graph);
-    this.refreshWithCenter();
-    this.scheduleNativeLinksRebuild();
-  }
-
-  private onFileOpen(file: TFile | null): void {
-    if (!this.ready || !file) return;
-    if (!this.graph.has(file.path)) return;
-    let changed = false;
-    if (this.selectedPath !== file.path) {
-      this.selectedPath = file.path;
-      changed = true;
-    }
-    if (this.data.settings.syncCenterWithActive && this.data.ui.centerPath !== file.path) {
-      this.data.ui.centerPath = file.path;
-      void this.persist();
-      changed = true;
-    }
-    if (changed) this.updateSelectionViews();
-  }
-
-  private captureRenameRefs(oldPath: string): RenameRef[] {
-    const refs: RenameRef[] = [];
-    for (const node of this.graph.nodes.values()) {
-      if (node.parent && node.parent.target === oldPath) {
-        refs.push({ source: node.path, field: "kmb_parent", link: node.parent.link });
-      }
-      for (const ref of node.reuse) {
-        if (ref.target === oldPath) refs.push({ source: node.path, field: "kmb_reuse", link: ref.link });
-      }
-      for (const ref of node.related) {
-        if (ref.target === oldPath) refs.push({ source: node.path, field: "kmb_related", link: ref.link });
-      }
-    }
-    return refs;
-  }
-
-  private async onVaultRename(file: TAbstractFile, oldPath: string): Promise<void> {
-    if (!this.ready) return;
-    const folder = this.getKnowledgeFolder();
-    let persistNeeded = false;
-
-    if (file instanceof TFolder) {
-      const newForestPath = file.path;
-      if (oldPath === folder) {
-        this.data.settings.knowledgeFolder = newForestPath;
-        persistNeeded = true;
-      } else if (folder.startsWith(`${oldPath}/`)) {
-        this.data.settings.knowledgeFolder = `${newForestPath}${folder.slice(oldPath.length)}`;
-        persistNeeded = true;
-      }
-      if (this.data.settings.rootPath.startsWith(`${oldPath}/`)) {
-        this.data.settings.rootPath = `${newForestPath}${this.data.settings.rootPath.slice(oldPath.length)}`;
-        persistNeeded = true;
-      }
-      this.remapUiPaths(oldPath, newForestPath);
-      if (persistNeeded) void this.persist();
-      this.refreshWithCenter();
-      if (
-        isInFolder(oldPath, this.getKnowledgeFolder()) ||
-        isInFolder(newForestPath, this.getKnowledgeFolder()) ||
-        oldPath === this.getKnowledgeFolder() ||
-        newForestPath === this.getKnowledgeFolder()
-      ) {
-        this.scheduleFullReindex();
-      }
-      this.scheduleNativeLinksRebuild();
-      return;
-    }
-
-    if (!(file instanceof TFile)) return;
-    const oldRoot = this.getRootPath();
-    const oldNode = this.graph.get(oldPath);
-    const oldInArea = isInFolder(oldPath, folder);
-    const newInArea = isInFolder(file.path, folder) && file.extension.toLowerCase() === "md";
-    const refs = this.captureRenameRefs(oldPath);
-
-    if (oldPath === oldRoot) {
-      this.data.settings.rootPath = file.path;
-      persistNeeded = true;
-    }
-    if (this.data.ui.centerPath === oldPath) this.data.ui.centerPath = file.path;
-    if (this.selectedPath === oldPath) this.selectedPath = file.path;
-    this.remapUiPaths(oldPath, file.path);
-
-    if (oldInArea || newInArea) {
-      if (oldInArea) this.graph.removeNode(oldPath);
-      if (newInArea) {
-        const cache = this.app.metadataCache.getFileCache(file);
-        let meta: RawNodeMeta;
-        if (cache?.frontmatter) {
-          meta = rawMetaFromFrontmatter(file.path, cache.frontmatter);
-        } else if (oldNode) {
-          meta = {
-            path: file.path,
-            title: titleFromPath(file.path),
-            aliases: oldNode.aliases,
-            parent: oldNode.parent?.link ?? null,
-            reuse: oldNode.reuse.map((ref) => ref.link),
-            related: oldNode.related.map((ref) => ref.link),
-            order: oldNode.order,
-            type: oldNode.type,
-          };
-        } else {
-          meta = rawMetaFromFrontmatter(file.path, undefined);
-        }
-        this.graph.upsertNode(meta);
-      }
-      this.graph.setRootPath(this.getRootPath());
-      this.graph.resolveAllLinks();
-      this.graph.rebuildDerived();
-      this.searchIndex.rebuild(this.graph);
-      this.refreshWithCenter();
-      if (refs.length > 0) {
-        window.setTimeout(() => {
-          void this.repairLinksAfterRename(refs, file.path, newInArea);
-        }, 350);
-      }
-    } else {
-      this.graph.resolveAllLinks();
-      this.graph.rebuildDerived();
-      this.refreshWithCenter();
-    }
-    if (persistNeeded) void this.persist();
-    this.scheduleNativeLinksRebuild();
-  }
-
-  private remapUiPaths(oldPath: string, newPath: string): void {
-    const ui = this.data.ui;
-    if (ui.centerPath === oldPath) ui.centerPath = newPath;
-    const remap = (paths: string[]): string[] =>
-      paths.map((path) => {
-        if (path === oldPath) return newPath;
-        if (path.startsWith(`${oldPath}/`)) return `${newPath}${path.slice(oldPath.length)}`;
-        return path;
-      });
-    ui.collapsed = [...new Set(remap(ui.collapsed))];
-    ui.locallyExpanded = [...new Set(remap(ui.locallyExpanded))];
-  }
-
-  /** 重命名后修复仍指向旧路径的 kmb_* 链接（Obsidian 自动更新关闭时尤其需要）。 */
-  private async repairLinksAfterRename(refs: RenameRef[], newPath: string, newInArea: boolean): Promise<void> {
-    if (!newInArea || refs.length === 0) return;
-    const newLink = this.linkFor(newPath);
-    const bySource = new Map<string, Map<RenameRef["field"], Set<string>>>();
-    for (const ref of refs) {
-      const file = this.getTFile(ref.source);
-      if (!file) continue;
-      const cache = this.app.metadataCache.getFileCache(file);
-      const meta = rawMetaFromFrontmatter(ref.source, cache?.frontmatter);
-      const current =
-        ref.field === "kmb_parent"
-          ? meta.parent === null
-            ? []
-            : [meta.parent]
-          : ref.field === "kmb_reuse"
-            ? meta.reuse
-            : meta.related;
-      if (!current.includes(ref.link)) continue; // Obsidian 已经自动更新或已被手动修改
-      let fields = bySource.get(ref.source);
-      if (!fields) {
-        fields = new Map();
-        bySource.set(ref.source, fields);
-      }
-      let links = fields.get(ref.field);
-      if (!links) {
-        links = new Set();
-        fields.set(ref.field, links);
-      }
-      links.add(ref.link);
-    }
-    const edits: { path: string; edit: KmbFieldEdit }[] = [];
-    for (const [source, fields] of bySource) {
-      const file = this.getTFile(source);
-      if (!file) continue;
-      const meta = rawMetaFromFrontmatter(source, this.app.metadataCache.getFileCache(file)?.frontmatter);
-      const edit: KmbFieldEdit = {};
-      const replaceAll = (list: string[], oldLinks: Set<string>): string[] =>
-        list.map((entry) => (oldLinks.has(entry) ? newLink : entry));
-      if (fields.has("kmb_parent") && meta.parent) edit.parent = newLink;
-      if (fields.has("kmb_reuse")) edit.reuse = replaceAll(meta.reuse, fields.get("kmb_reuse") as Set<string>);
-      if (fields.has("kmb_related")) edit.related = replaceAll(meta.related, fields.get("kmb_related") as Set<string>);
-      if (Object.keys(edit).length > 0) edits.push({ path: source, edit });
-    }
-    if (edits.length > 0) {
-      await this.writeEdits(edits);
-    }
-  }
-
-  // ── 写入 ──────────────────────────────────────────────────────────────────
-
-  async ensureFolderExists(folder: string): Promise<void> {
-    const normalized = normalizeFolderPath(folder);
-    if (!normalized) return;
-    let prefix = "";
-    for (const segment of normalized.split("/")) {
-      prefix = prefix ? `${prefix}/${segment}` : segment;
-      const existing = this.app.vault.getAbstractFileByPath(prefix);
-      if (existing instanceof TFolder) continue;
-      if (existing) throw new Error(`路径被文件占用：${prefix}`);
-      await this.app.vault.createFolder(prefix);
-    }
-  }
-
-  private async ensureFolderForPath(filePath: string): Promise<void> {
-    const folder = dirname(filePath);
-    if (folder) await this.ensureFolderExists(folder);
-  }
-
-  private optimisticAfterWrites(created: PlanStep[], updates: { path: string; edit: KmbFieldEdit }[]): void {
-    for (const step of created) {
-      this.graph.addNodeFromEdit(step.path, step.edit, step.title);
-    }
-    const edits: GraphEdit[] = updates.map((item) => ({ path: item.path, edit: item.edit }));
-    if (edits.length > 0) this.graph.applyEdits(edits);
-    this.graph.resolveAllLinks();
-    this.graph.rebuildDerived();
-    this.searchIndex.rebuild(this.graph);
-    this.refreshViews();
-    this.scheduleNativeLinksRebuild();
-  }
-
-  private snapshotTouchedFields(file: TFile, edit: KmbFieldEdit): Record<string, unknown> {
-    const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter as
-      | Record<string, unknown>
-      | undefined;
-    const snapshot: Record<string, unknown> = {};
-    for (const [field, yamlKey] of FIELD_YAML_KEYS) {
-      if (edit[field] === undefined) continue;
-      snapshot[yamlKey] = cloneFrontmatterValue(frontmatter ? frontmatter[yamlKey] : undefined);
-    }
-    return snapshot;
-  }
-
-  /** 写入失败时按相反顺序尽力恢复已改动文件；返回未能恢复的文件数。 */
-  private async rollbackSnapshots(snapshots: WriteSnapshot[]): Promise<number> {
+  /**
+   * Obsidian 在“始终更新内部链接”开启时会自动改写 frontmatter 链接（已实测）；
+   * 关闭设置但用户选择“不做更新”、或重命名由不触发提示的路径完成时，插件兜底修复子节点的 kmb_parent。
+   */
+  private async repairRenamedParentLinks(
+    childPaths: string[],
+    newParentPath: string
+  ): Promise<void> {
+    if (childPaths.length === 0) return;
+    const allPaths = this.app.vault.getMarkdownFiles().map((file) => file.path);
+    const desired = toWikilink(linkTextForPath(newParentPath, allPaths));
     let failures = 0;
-    for (const snapshot of [...snapshots].reverse()) {
-      const file = this.getTFile(snapshot.path);
-      if (!file) continue;
+    for (const childPath of childPaths) {
+      const file = this.app.vault.getAbstractFileByPath(childPath);
+      if (!(file instanceof TFile)) continue;
       try {
-        if (snapshot.created) {
-          await this.app.vault.delete(file, true);
-        } else {
-          await this.app.fileManager.processFrontMatter(file, (fm) => {
-            const target = fm as Record<string, unknown>;
-            for (const [key, value] of Object.entries(snapshot.previous)) {
-              if (value === undefined || value === null) delete target[key];
-              else target[key] = cloneFrontmatterValue(value);
-            }
-          });
-        }
+        await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+          const raw = frontmatter.kmb_parent;
+          if (Array.isArray(raw)) {
+            if (raw[0] === desired) return;
+            raw[0] = desired;
+            frontmatter.kmb_parent = raw;
+          } else if (raw !== desired) {
+            frontmatter.kmb_parent = desired;
+          }
+        });
       } catch (error) {
         failures += 1;
-        console.error("[K-Mind-Brain] 回滚写入失败", snapshot.path, error);
+        console.error("[K-Mind-Brain] 重命名后修复父链接失败", childPath, error);
       }
     }
-    return failures;
-  }
-
-  private reportWriteFailure(error: unknown, snapshots: WriteSnapshot[], failures: number): void {
-    if (snapshots.length === 0 || failures > 0) {
-      this.notify(
-        `写入失败（${errorMessage(error)}）${
-          failures > 0 ? `；有 ${failures} 篇笔记未能自动恢复，请检查` : ""
-        }`,
-        8000
-      );
-    } else if (snapshots.length > 0) {
-      this.notify(`写入失败（${errorMessage(error)}），已撤销本次写入`, 8000);
-    } else {
-      this.notify(`写入失败（${errorMessage(error)}）`, 8000);
+    if (failures > 0) {
+      new Notice(`K-Mind-Brain：重命名后 ${failures} 篇子笔记的父链接未能自动修复`);
     }
+    this.scheduleRebuild();
   }
 
-  /** 写入一组字段编辑（仅更新已有笔记）。失败时尽力回滚并重新读取知识区。 */
-  async writeEdits(edits: { path: string; edit: KmbFieldEdit }[]): Promise<boolean> {
-    if (edits.length === 0) return true;
-    const snapshots: WriteSnapshot[] = [];
-    try {
-      for (const { path, edit } of edits) {
-        const file = this.getTFile(path);
-        if (!file) throw new Error(`找不到笔记：${path}`);
-        snapshots.push({ path, created: false, previous: this.snapshotTouchedFields(file, edit) });
-        await this.app.fileManager.processFrontMatter(file, (fm) => applyEditToFrontmatter(fm, edit));
-      }
-    } catch (error) {
-      const failures = await this.rollbackSnapshots(snapshots);
-      await this.rebuildIndex();
-      this.reportWriteFailure(error, snapshots, failures);
+  private scheduleRebuild(): void {
+    if (this.rebuildTimer !== null) window.clearTimeout(this.rebuildTimer);
+    this.rebuildTimer = window.setTimeout(() => {
+      this.rebuildTimer = null;
+      this.rebuildGraph();
+    }, 120);
+  }
+
+  rebuildGraph(): void {
+    const folder = this.getKnowledgeFolder();
+    const files = this.app.vault
+      .getMarkdownFiles()
+      .filter((file) => isInFolder(file.path, folder));
+    const sources = files.map((file) => ({
+      path: file.path,
+      cache: this.app.metadataCache.getFileCache(file),
+    }));
+    const inputs: RawNodeInput[] = sources.map((source) => {
+      const meta = rawMetaFromFrontmatter(source.path, source.cache?.frontmatter);
+      return {
+        path: meta.path,
+        title: meta.title,
+        aliases: meta.aliases,
+        parentLinks: meta.parentLinks,
+      };
+    });
+
+    this.graph = new KnowledgeGraph(this.getRootPath(), inputs, (link, sourcePath) =>
+      this.resolveParentLink(link, sourcePath)
+    );
+    this.linkIndex = buildNativeLinkIndex(sources, (link, sourcePath) =>
+      this.resolveNativeLinkTarget(link, sourcePath)
+    );
+    this.graphReady = true;
+
+    if (this.data.ui.centerPath && !this.graph.has(this.data.ui.centerPath)) {
+      this.data.ui.centerPath = "";
+      void this.persist();
+    }
+    this.refreshViews();
+  }
+
+  private resolveParentLink(
+    link: string,
+    sourcePath: string
+  ): { status: "ok" | "missing" | "outside" | "self"; path: string | null } {
+    const destination = this.app.metadataCache.getFirstLinkpathDest(link, sourcePath);
+    if (!destination) return { status: "missing", path: null };
+    if (destination.path === sourcePath) return { status: "self", path: destination.path };
+    if (destination.extension !== "md" || !isInFolder(destination.path, this.getKnowledgeFolder())) {
+      return { status: "outside", path: destination.path };
+    }
+    return { status: "ok", path: destination.path };
+  }
+
+  private resolveNativeLinkTarget(link: string, sourcePath: string): string | null {
+    let destination = this.app.metadataCache.getFirstLinkpathDest(link, sourcePath);
+    if (!destination && link.includes("#")) {
+      destination = this.app.metadataCache.getFirstLinkpathDest(link.split("#")[0], sourcePath);
+    }
+    if (!destination) return null;
+    if (destination.path === sourcePath) return null;
+    if (destination.extension !== "md" || !isInFolder(destination.path, this.getKnowledgeFolder())) {
+      return null;
+    }
+    return destination.path;
+  }
+
+  getLinkZoneItems(centerPath: string): NativeLinkEntry[] {
+    return buildLinkZoneItems(this.graph, this.linkIndex, centerPath);
+  }
+
+  // ── 中心与笔记打开 ────────────────────────────────────────────────────────
+
+  getCenterPath(): string | null {
+    const stored = this.data.ui.centerPath;
+    if (stored && this.graph.has(stored)) return stored;
+    const root = this.getRootPath();
+    if (root && this.graph.has(root)) return root;
+    return null;
+  }
+
+  async setCenter(path: string): Promise<void> {
+    if (!this.graph.has(path)) return;
+    if (this.data.ui.centerPath === path) return;
+    this.data.ui.centerPath = path;
+    await this.persist();
+    this.refreshViews();
+  }
+
+  /**
+   * F08 拖拽设父 / 改父：托盘项与结构节点统一走这里。
+   * 单父、成环、根、自指由核心计划校验；松手即写入，不再弹确认框（用户 2026-12-28 确认）。
+   */
+  async moveNodeToParent(nodePath: string, parentPath: string): Promise<boolean> {
+    const plan = planParentChange(this.graph, nodePath, parentPath);
+    if (plan.kind === "reject") {
+      new Notice(`K-Mind-Brain：${plan.message}`, 4000);
       return false;
     }
-    this.optimisticAfterWrites([], edits);
+    if (plan.kind === "noop") {
+      new Notice(`K-Mind-Brain：${plan.message}`, 2200);
+      return false;
+    }
+    const applied = await this.applyRelationSteps(plan.steps);
+    if (!applied.ok) {
+      new Notice(`K-Mind-Brain：${applied.message ?? "写入失败"}`, 4000);
+      return false;
+    }
+    this.selectPath(plan.selectedPath);
+    new Notice(`K-Mind-Brain：${plan.message}`, 2600);
     return true;
   }
 
-  async applyPlan(plan: WritePlan): Promise<boolean> {
-    if (plan.rejected) {
-      this.notify(plan.rejected);
+  /** 图中节点拖入未归类托盘：移除父节点（kmb_parent），该节点及其后代成为未归类（松手即生效）。 */
+  async detachNodeToTray(nodePath: string): Promise<boolean> {
+    const plan = planNodeDetach(this.graph, nodePath);
+    if (plan.kind === "reject") {
+      new Notice(`K-Mind-Brain：${plan.message}`, 4000);
       return false;
     }
-    for (const noticeText of plan.notices) this.notify(noticeText, 2600);
-    if (plan.steps.length === 0) {
-      if (plan.selectedPath && this.graph.has(plan.selectedPath)) {
-        this.selectedPath = plan.selectedPath;
-        this.refreshViews();
-      }
-      return true;
+    if (plan.kind === "noop") {
+      new Notice(`K-Mind-Brain：${plan.message}`, 2200);
+      return false;
     }
-    const created: PlanStep[] = [];
-    const updates: { path: string; edit: KmbFieldEdit }[] = [];
-    const snapshots: WriteSnapshot[] = [];
+    const applied = await this.applyRelationSteps(plan.steps);
+    if (!applied.ok) {
+      new Notice(`K-Mind-Brain：${applied.message ?? "写入失败"}`, 4000);
+      return false;
+    }
+    this.selectPath(plan.selectedPath);
+    new Notice(`K-Mind-Brain：${plan.message}`, 2600);
+    return true;
+  }
+
+  async copyObsidianLink(path: string): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return;
+    const sourcePath = this.getCenterPath() ?? this.getRootPath();
+    const link = this.app.fileManager.generateMarkdownLink(file, sourcePath);
     try {
-      for (const step of plan.steps) {
+      await navigator.clipboard.writeText(link);
+      new Notice(`K-Mind-Brain：已复制 ${link}`);
+    } catch (error) {
+      new Notice(`K-Mind-Brain：复制链接失败（${this.errorMessage(error)}）`);
+    }
+  }
+
+  /** F06 节点删除：按用户设置决定是否先确认；根不可删；删除走 Obsidian 自己的 trashFile。 */
+  async deleteNotes(paths: string[]): Promise<void> {
+    const uniquePaths = [...new Set(paths)].filter((path) => this.graph.has(path));
+    if (uniquePaths.length === 0) return;
+    if (uniquePaths.includes(this.getRootPath())) {
+      new Notice("K-Mind-Brain：根笔记不能删除");
+      return;
+    }
+    const files = uniquePaths
+      .map((path) => this.app.vault.getAbstractFileByPath(path))
+      .filter((file): file is TFile => file instanceof TFile);
+    if (files.length === 0) {
+      new Notice("K-Mind-Brain：找不到要删除的笔记");
+      return;
+    }
+
+    const deleting = new Set(files.map((file) => file.path));
+    const affectedChildren = new Set<string>();
+    for (const file of files) {
+      for (const child of this.graph.getChildren(file.path)) {
+        if (!deleting.has(child)) affectedChildren.add(child);
+      }
+    }
+    const mode = this.data.settings.deleteReminder;
+    const shouldConfirm = mode === "always" || (mode === "batch" && files.length > 1);
+    if (shouldConfirm) {
+      const names = files.slice(0, 6).map((file) => this.graph.get(file.path)?.title ?? file.basename);
+      const list = files.length > 6 ? `${names.join("、")} 等 ${files.length} 篇` : names.join("、");
+      const details: string[] = [];
+      if (affectedChildren.size > 0) {
+        details.push(
+          `另有 ${affectedChildren.size} 个子节点会失去父节点，进入未归类（不会被一起删除）。`
+        );
+      }
+      const confirmed = await confirmDialog(this.app, {
+        title: files.length > 1 ? `删除 ${files.length} 篇笔记` : "删除笔记",
+        message:
+          files.length > 1
+            ? `将删除以下 ${files.length} 篇笔记：${list}。`
+            : `将删除笔记「${list}」。`,
+        details,
+        confirmLabel: "删除",
+        cancelLabel: "取消",
+      });
+      if (!confirmed) return;
+    }
+
+    let deleted = 0;
+    let failed = 0;
+    for (const file of files) {
+      try {
+        const ok = await this.app.fileManager.trashFile(file);
+        if (ok) deleted += 1;
+        else failed += 1;
+      } catch (error) {
+        failed += 1;
+        console.error("[K-Mind-Brain] 删除笔记失败", file.path, error);
+      }
+    }
+    this.scheduleRebuild();
+    if (failed > 0) {
+      new Notice(`K-Mind-Brain：已删除 ${deleted} 篇，${failed} 篇未能删除`);
+    } else if (deleted > 0) {
+      new Notice(`K-Mind-Brain：已删除 ${deleted} 篇笔记`);
+    }
+  }
+
+  /** F07 问题逐项修复：移除失效父链接 / 根被写父，或只保留多值第一个父链接；不静默批量改。 */
+  async repairIssue(issue: GraphIssue): Promise<void> {
+    const file = this.app.vault.getAbstractFileByPath(issue.path);
+    if (!(file instanceof TFile)) {
+      new Notice("K-Mind-Brain：找不到要修复的笔记");
+      return;
+    }
+    try {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+        if (issue.kind === "multiple-parent-values") {
+          const values = flattenStrings(frontmatter.kmb_parent);
+          if (values.length > 0) frontmatter.kmb_parent = values[0];
+          else delete frontmatter.kmb_parent;
+        } else {
+          delete frontmatter.kmb_parent;
+        }
+      });
+      await this.waitForFrontmatter(issue.path, (frontmatter) => {
+        if (!frontmatter) return true;
+        if (issue.kind === "multiple-parent-values") {
+          return flattenStrings(frontmatter.kmb_parent).length <= 1;
+        }
+        return frontmatter.kmb_parent === undefined || frontmatter.kmb_parent === null;
+      });
+      this.rebuildGraph();
+      new Notice("K-Mind-Brain：已修复结构问题");
+    } catch (error) {
+      new Notice(`K-Mind-Brain：修复失败（${this.errorMessage(error)}）`);
+    }
+  }
+
+  private async waitForFrontmatter(
+    path: string,
+    predicate: (frontmatter: Record<string, unknown> | undefined) => boolean
+  ): Promise<void> {
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      const file = this.app.vault.getAbstractFileByPath(path);
+      if (!(file instanceof TFile)) return;
+      const frontmatter = this.app.metadataCache.getFileCache(file)?.frontmatter as
+        | Record<string, unknown>
+        | undefined;
+      if (predicate(frontmatter)) return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
+  }
+
+  // ── F04 标题输入 + 新建 / 关联 ──────────────────────────────────────────
+
+  /**
+   * Obsidian 默认用 F1 触发 app:open-help。窗口捕获 listener 虽然能收到 F1，
+   * 但帮助命令会在它之前执行并打开帮助窗口；这里仅把“视图可见且无模态框时”的
+   * 帮助命令转发到 F04 浮层，其余情况保持原帮助行为。卸载时恢复原回调。
+   */
+  private installF1HelpGuard(): void {
+    const registry = (this.app as unknown as { commands?: ObsidianCommandsRegistry }).commands;
+    const command = registry?.commands?.["app:open-help"];
+    if (!command || typeof command.callback !== "function") return;
+    const original = command.callback;
+    const wrapped = (...args: unknown[]): unknown => {
+      if (!document.hasFocus()) return original.apply(command, args);
+      if (document.querySelector(".kmb-relation-modal")) return;
+      if (!document.querySelector(".modal-container") && this.getVisibleRelationView()) {
+        this.openRelationModal();
+        return;
+      }
+      return original.apply(command, args);
+    };
+    command.callback = wrapped;
+    this.restoreHelpCallback = () => {
+      if (command.callback === wrapped) command.callback = original;
+    };
+  }
+
+  private getVisibleRelationView(): KmbFocusView | null {
+    for (const leaf of this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE)) {
+      if (leaf.view instanceof KmbFocusView && leaf.view.isVisible()) return leaf.view;
+    }
+    return null;
+  }
+
+  openRelationModal(): void {
+    const centerPath = this.getCenterPath();
+    if (!centerPath || !this.graph.has(centerPath)) {
+      new Notice("K-Mind-Brain：还没有可用的中心节点");
+      return;
+    }
+    const modal = new KmbRelationModal(this.app, this, centerPath);
+    this.register(() => {
+      if (modal.containerEl.isConnected) modal.close();
+    });
+    modal.open();
+  }
+
+  newNotePathForTitle(title: string): string {
+    const safe = sanitizeNoteTitle(title);
+    const folder = this.getKnowledgeFolder();
+    const base = folder.length > 0 ? `${folder}/${safe}` : safe;
+    // 大小写不敏感：Windows / macOS 上 "note.md" 与 "Note.md" 不能共存
+    return uniqueNotePath(
+      base,
+      caseInsensitivePathExists(this.app.vault.getAllLoadedFiles().map((file) => file.path))
+    );
+  }
+
+  selectPath(path: string | null): void {
+    for (const leaf of this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE)) {
+      if (leaf.view instanceof KmbFocusView) leaf.view.selectPath(path);
+    }
+  }
+
+  async executeRelationAction(
+    centerPath: string,
+    action: RelationAction,
+    input: string,
+    existingPath: string | null
+  ): Promise<RelationExecutionResult> {
+    if (!this.graph.has(centerPath)) {
+      return { ok: false, close: false, message: "当前中心不在知识区内" };
+    }
+    const context: RelationPlanContext = {
+      newNotePath: (title) => this.newNotePathForTitle(title),
+    };
+    const plan = planRelationAction(
+      this.graph,
+      centerPath,
+      action,
+      input,
+      existingPath,
+      context
+    );
+    if (plan.kind === "reject") {
+      return { ok: false, close: false, message: plan.message };
+    }
+    if (plan.kind === "noop") {
+      if (plan.selectedPath) this.selectPath(plan.selectedPath);
+      return { ok: true, close: true, message: plan.message };
+    }
+
+    const applied = await this.applyRelationSteps(plan.steps);
+    if (!applied.ok) {
+      return { ok: false, close: false, message: applied.message ?? "写入失败" };
+    }
+    this.selectPath(plan.selectedPath);
+    if (plan.openPath && this.app.vault.getAbstractFileByPath(plan.openPath) instanceof TFile) {
+      await this.openNode(plan.openPath);
+    }
+    return { ok: true, close: true, message: plan.message };
+  }
+
+  private async applyRelationSteps(steps: RelationStep[]): Promise<{ ok: boolean; message?: string }> {
+    if (steps.length === 0) return { ok: true };
+    const allPaths = new Set(this.app.vault.getMarkdownFiles().map((file) => file.path));
+    for (const step of steps) {
+      if (step.kind === "create") allPaths.add(step.path);
+    }
+    const linkFor = (targetPath: string): string => linkTextForPath(targetPath, allPaths);
+
+    const snapshots: ParentWriteSnapshot[] = [];
+    const expectations: { path: string; parentLink: string | null }[] = [];
+    for (const step of steps) {
+      expectations.push({
+        path: step.path,
+        parentLink: step.parentPath === null ? null : linkFor(step.parentPath),
+      });
+    }
+
+    const setParent = async (file: TFile, parentPath: string | null): Promise<void> => {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+        if (parentPath === null) delete frontmatter.kmb_parent;
+        else frontmatter.kmb_parent = toWikilink(linkFor(parentPath));
+      });
+    };
+
+    try {
+      for (const step of steps) {
         if (step.kind === "create") {
           await this.ensureFolderForPath(step.path);
           if (this.app.vault.getAbstractFileByPath(step.path)) {
             throw new Error(`文件已存在：${step.path}`);
           }
           const file = await this.app.vault.create(step.path, "");
-          snapshots.push({ path: step.path, created: true, previous: {} });
-          await this.app.fileManager.processFrontMatter(file, (fm) => applyEditToFrontmatter(fm, step.edit));
-          created.push(step);
-        } else {
-          const file = this.getTFile(step.path);
-          if (!file) throw new Error(`找不到笔记：${step.path}`);
-          snapshots.push({
-            path: step.path,
-            created: false,
-            previous: this.snapshotTouchedFields(file, step.edit),
-          });
-          await this.app.fileManager.processFrontMatter(file, (fm) => applyEditToFrontmatter(fm, step.edit));
-          updates.push({ path: step.path, edit: step.edit });
+          snapshots.push({ path: step.path, created: true, previousParent: undefined });
+          if (step.parentPath !== null) await setParent(file, step.parentPath);
+          continue;
+        }
+
+        const file = this.app.vault.getAbstractFileByPath(step.path);
+        if (!(file instanceof TFile)) throw new Error(`找不到笔记：${step.path}`);
+        const rawParent = this.app.metadataCache.getFileCache(file)?.frontmatter?.kmb_parent;
+        snapshots.push({
+          path: step.path,
+          created: false,
+          previousParent:
+            rawParent === undefined ? undefined : cloneFrontmatterValue(rawParent),
+        });
+        await setParent(file, step.parentPath);
+      }
+      await this.waitForParentMetadata(expectations);
+      this.rebuildGraph();
+      return { ok: true };
+    } catch (error) {
+      const failures = await this.rollbackParentWrites(snapshots);
+      this.rebuildGraph();
+      const suffix =
+        snapshots.length === 0
+          ? ""
+          : failures > 0
+            ? `；有 ${failures} 篇未能自动恢复，请检查`
+            : "，已撤销本次写入";
+      return { ok: false, message: `写入失败（${this.errorMessage(error)}）${suffix}` };
+    }
+  }
+
+  private async waitForParentMetadata(
+    expectations: { path: string; parentLink: string | null }[]
+  ): Promise<void> {
+    if (expectations.length === 0) return;
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      let all = true;
+      for (const expectation of expectations) {
+        const file = this.app.vault.getAbstractFileByPath(expectation.path);
+        if (!(file instanceof TFile)) {
+          all = false;
+          break;
+        }
+        const rawParent = this.app.metadataCache.getFileCache(file)?.frontmatter?.kmb_parent;
+        const links = flattenStrings(rawParent)
+          .map((entry) => normalizeLinkText(entry))
+          .filter((entry): entry is string => entry !== null);
+        if (
+          expectation.parentLink === null
+            ? links.length > 0
+            : links.length === 0 || links[0] !== expectation.parentLink
+        ) {
+          all = false;
+          break;
         }
       }
-    } catch (error) {
-      const failures = await this.rollbackSnapshots(snapshots);
-      await this.rebuildIndex();
-      this.reportWriteFailure(error, snapshots, failures);
-      return false;
+      if (all) return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
     }
-    if (plan.selectedPath && (this.graph.has(plan.selectedPath) || created.some((s) => s.path === plan.selectedPath))) {
-      this.selectedPath = plan.selectedPath;
-    }
-    this.optimisticAfterWrites(created, updates);
-    return true;
   }
 
-  // ── 视图与中心 ────────────────────────────────────────────────────────────
-
-  isLeafInSidebar(leaf: WorkspaceLeaf): boolean {
-    try {
-      const candidate = leaf as unknown as { getRoot?: () => unknown };
-      if (typeof candidate.getRoot === "function") {
-        const root = candidate.getRoot();
-        if (root === this.app.workspace.rightSplit || root === this.app.workspace.leftSplit) return true;
-        if (root) return false;
-      }
-    } catch {
-      // fall through
-    }
-    let item = leaf as unknown as { parent?: unknown };
-    while (item && item.parent) item = item.parent as { parent?: unknown };
-    return item === (this.app.workspace.rightSplit as unknown) || item === (this.app.workspace.leftSplit as unknown);
-  }
-
-  async activateView(location: "sidebar" | "main" = "sidebar"): Promise<KMBView | null> {
-    const existing = this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE);
-    let leaf: WorkspaceLeaf | null = null;
-    if (location === "sidebar") {
-      leaf = existing.find((candidate) => this.isLeafInSidebar(candidate)) ?? null;
-    } else {
-      leaf = existing.find((candidate) => !this.isLeafInSidebar(candidate)) ?? null;
-    }
-    if (!leaf) {
-      if (location === "sidebar") {
-        leaf = this.app.workspace.getRightLeaf(false) ?? this.app.workspace.getRightLeaf(true);
-      } else {
-        leaf = this.app.workspace.getLeaf("tab");
+  private async rollbackParentWrites(snapshots: ParentWriteSnapshot[]): Promise<number> {
+    let failures = 0;
+    for (const snapshot of [...snapshots].reverse()) {
+      try {
+        const file = this.app.vault.getAbstractFileByPath(snapshot.path);
+        if (!(file instanceof TFile)) continue;
+        if (snapshot.created) {
+          await this.app.vault.delete(file, true);
+          continue;
+        }
+        await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+          if (snapshot.previousParent === undefined || snapshot.previousParent === null) {
+            delete frontmatter.kmb_parent;
+          } else {
+            frontmatter.kmb_parent = cloneFrontmatterValue(snapshot.previousParent);
+          }
+        });
+      } catch (error) {
+        failures += 1;
+        console.error("[K-Mind-Brain] 回滚 F04 写入失败", snapshot.path, error);
       }
     }
-    if (!leaf) {
-      this.notify("无法打开知识区视图");
-      return null;
-    }
-    await leaf.setViewState({ type: KMB_VIEW_TYPE, active: true });
-    this.app.workspace.revealLeaf(leaf);
-    return leaf.view instanceof KMBView ? leaf.view : null;
+    return failures;
   }
 
-  getActiveKmbView(): KMBView | null {
-    const leaves = this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE);
-    for (const leaf of leaves) {
-      if (leaf.view instanceof KMBView) return leaf.view;
-    }
-    return null;
+  private async ensureFolderForPath(filePath: string): Promise<void> {
+    const folder = dirname(filePath);
+    if (!folder) return;
+    const existing = this.app.vault.getAbstractFileByPath(folder);
+    if (existing instanceof TFolder) return;
+    if (existing) throw new Error(`路径被文件占用：${folder}`);
+    await this.app.vault.createFolder(folder);
   }
-
-  async ensureView(location: "sidebar" | "main" = "sidebar"): Promise<KMBView | null> {
-    const views = this.app.workspace.getLeavesOfType(KMB_VIEW_TYPE);
-    if (views.length > 0) {
-      const view = this.getActiveKmbView();
-      if (view) return view;
-    }
-    return this.activateView(location);
-  }
-
-  setSelectedPath(path: string | null): void {
-    if (path !== null && !this.graph.has(path)) return;
-    if (this.selectedPath === path) return;
-    this.selectedPath = path;
-    this.updateSelectionViews();
-  }
-
-  /** 拖拽落点自动展开：清除折叠状态并允许越过默认层数显示这一支。 */
-  autoExpandNode(path: string): void {
-    const ui = this.data.ui;
-    let changed = false;
-    if (ui.collapsed.includes(path)) {
-      ui.collapsed = ui.collapsed.filter((entry) => entry !== path);
-      changed = true;
-    }
-    if (!ui.locallyExpanded.includes(path)) {
-      ui.locallyExpanded = [...ui.locallyExpanded, path];
-      changed = true;
-    }
-    if (!changed) return;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  setCenter(path: string | null): void {
-    if (path !== null && !this.graph.has(path)) return;
-    const next = path ?? "";
-    if (this.data.ui.centerPath === next) return;
-    this.data.ui.centerPath = next;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  switchMode(mode: "focus" | "global"): void {
-    if (this.data.ui.mode === mode) return;
-    this.data.ui.mode = mode;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  setGlobalDepth(depth: GlobalDepth): void {
-    if (this.data.ui.globalDepth === depth) return;
-    this.data.ui.globalDepth = depth;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  setZoom(zoom: number): void {
-    const next = Math.max(0.5, Math.min(2, Math.round(zoom * 100) / 100));
-    if (this.data.ui.zoom === next) return;
-    this.data.ui.zoom = next;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  toggleCollapsed(path: string): void {
-    const ui = this.data.ui;
-    const set = new Set(ui.collapsed);
-    if (set.has(path)) set.delete(path);
-    else {
-      set.add(path);
-      ui.locallyExpanded = ui.locallyExpanded.filter((entry) => entry !== path);
-    }
-    ui.collapsed = [...set];
-    void this.persist();
-    this.refreshViews();
-  }
-
-  expandLocally(path: string): void {
-    const ui = this.data.ui;
-    ui.collapsed = ui.collapsed.filter((entry) => entry !== path);
-    if (!ui.locallyExpanded.includes(path)) ui.locallyExpanded = [...ui.locallyExpanded, path];
-    void this.persist();
-    this.refreshViews();
-  }
-
-  setTrayCollapsed(collapsed: boolean): void {
-    if (this.data.ui.trayCollapsed === collapsed) return;
-    this.data.ui.trayCollapsed = collapsed;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  setProblemsOpen(open: boolean): void {
-    if (this.data.ui.problemsOpen === open) return;
-    this.data.ui.problemsOpen = open;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  toggleObsidianLinks(): void {
-    this.data.settings.showObsidianLinks = !this.data.settings.showObsidianLinks;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  toggleSyncCenter(): void {
-    this.data.settings.syncCenterWithActive = !this.data.settings.syncCenterWithActive;
-    void this.persist();
-    this.refreshViews();
-  }
-
-  // ── 打开 / 重命名 / 删除 / 复制 ───────────────────────────────────────────
 
   async openNode(path: string): Promise<void> {
-    const file = this.getTFile(path);
-    if (!file) {
-      this.notify("找不到这篇笔记");
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice("K-Mind-Brain：找不到这篇笔记");
       return;
     }
-    this.selectedPath = path;
-    this.updateSelectionViews();
     const leaf = this.findEditorLeaf(file);
     await leaf.openFile(file, { active: true });
   }
@@ -985,446 +834,7 @@ export default class KMindBrainPlugin extends Plugin {
     return workspace.getLeaf("tab");
   }
 
-  async openNodeAndCenter(path: string): Promise<void> {
-    if (!this.graph.has(path)) return;
-    this.setCenter(path);
-    await this.openNode(path);
-  }
-
-  async renameNode(path: string): Promise<void> {
-    const file = this.getTFile(path);
-    if (!file) {
-      this.notify("找不到这篇笔记");
-      return;
-    }
-    const manager = this.app.fileManager as unknown as FileManagerWithPrompt;
-    if (typeof manager.promptForFileRename === "function") {
-      try {
-        await manager.promptForFileRename(file);
-        return;
-      } catch (error) {
-        console.warn("[K-Mind-Brain] native rename prompt failed, falling back", error);
-      }
-    }
-    new RenameFallbackModal(this.app, {
-      initialName: titleFromPath(path),
-      onSubmit: async (newName) => {
-        const safe = sanitizeNoteTitle(newName);
-        const folder = dirname(path);
-        const target = folder ? `${folder}/${safe}.md` : `${safe}.md`;
-        if (target === file.path) return;
-        await this.app.fileManager.renameFile(file, target);
-      },
-    }).open();
-  }
-
-  async deleteNode(path: string): Promise<void> {
-    const file = this.getTFile(path);
-    if (!file) {
-      this.notify("找不到这篇笔记");
-      return;
-    }
-    if (path === this.getRootPath()) {
-      this.notify("根笔记不可删除");
-      return;
-    }
-    const plan = planDeletionCoordination(this.graph, path, this.operationContext());
-    if ("rejected" in plan) {
-      this.notify(plan.rejected);
-      return;
-    }
-    const title = this.titleOfPath(path);
-    const lines: string[] = [];
-    if (plan.primaryChildren.length > 0) {
-      const promoted = plan.primaryChildren.filter((child) => child.promotedTo !== null).length;
-      const uncategorized = plan.primaryChildren.length - promoted;
-      lines.push(
-        `将调整 ${plan.primaryChildren.length} 个直接子节点：${promoted} 个由复用父提升为主父，${uncategorized} 个进入未归类。`
-      );
-      const names = plan.primaryChildren.slice(0, 4).map((child) => `「${child.title}」`).join("、");
-      const more = plan.primaryChildren.length > 4 ? ` 等 ${plan.primaryChildren.length} 个` : "";
-      lines.push(`涉及子节点：${names}${more}`);
-    } else {
-      lines.push("没有直接子节点需要调整。");
-    }
-    if (plan.referenceOnly > 0) {
-      lines.push(`另有 ${plan.referenceOnly} 篇笔记中指向它的复用 / 相关引用会被清理。`);
-    }
-    const trashOption = this.getTrashOption();
-    if (trashOption === "none") {
-      lines.push(
-        "按 Obsidian 当前设置，这篇笔记会被永久删除（无法恢复）；可在 设置 → 文件与链接 → 删除的文件 中改为回收站。"
-      );
-    } else {
-      lines.push("笔记将移入 Obsidian 回收站（可恢复）；不会删除子节点。");
-    }
-    const { ConfirmModal } = await import("./modals");
-    new ConfirmModal(this.app, {
-      title: `删除「${title}」？`,
-      lines,
-      confirmText: trashOption === "none" ? "永久删除" : "移入回收站",
-      warning: true,
-      onConfirm: async () => {
-        await this.executeDeletion(path, plan);
-      },
-    }).open();
-  }
-
-  private getTrashOption(): "system" | "local" | "none" {
-    const manager = this.app.fileManager as unknown as { getTrashOption?: () => unknown };
-    try {
-      const value = manager.getTrashOption?.();
-      if (value === "system" || value === "local" || value === "none") return value;
-    } catch {
-      // fall through
-    }
-    const vault = this.app.vault as unknown as { getConfig?: (key: string) => unknown };
-    try {
-      const value = vault.getConfig?.("trashOption");
-      if (value === "system" || value === "local" || value === "none") return value;
-    } catch {
-      // fall through
-    }
-    return "system";
-  }
-
-  private async executeDeletion(path: string, plan: DeletionPlan): Promise<void> {
-    if (plan.edits.length > 0) {
-      const ok = await this.writeEdits(plan.edits);
-      if (!ok) return; // 写入失败时不继续删文件
-    }
-    const file = this.getTFile(path);
-    if (!file) {
-      this.notify("找不到要删除的笔记");
-      return;
-    }
-    let removed = false;
-    try {
-      removed = await this.app.fileManager.trashFile(file);
-    } catch (error) {
-      removed = false;
-      console.warn("[K-Mind-Brain] trashFile failed, trying local trash", error);
-    }
-    if (!removed) {
-      // 系统回收站不可用时退回 Obsidian 本地回收站（.trash），保证删除可恢复
-      try {
-        await this.app.vault.trash(file, false);
-        removed = true;
-      } catch (error) {
-        this.notify(`移入回收站失败：${errorMessage(error)}`, 7000);
-        return;
-      }
-    }
-    if (!removed) {
-      this.notify("未能移入回收站，笔记未被删除");
-      return;
-    }
-    this.graph.removeNode(path);
-    if (this.selectedPath === path) this.selectedPath = null;
-    if (this.data.ui.centerPath === path) this.data.ui.centerPath = "";
-    this.graph.resolveAllLinks();
-    this.graph.rebuildDerived();
-    this.searchIndex.rebuild(this.graph);
-    this.refreshWithCenter();
-    this.notify(this.getTrashOption() === "none" ? "已永久删除" : "已移入回收站");
-  }
-
-  async copyNodeLink(path: string): Promise<void> {
-    if (!this.graph.has(path)) return;
-    const link = toWikilink(this.linkFor(path));
-    try {
-      await navigator.clipboard.writeText(link);
-      this.notify(`已复制链接 ${link}`);
-    } catch (error) {
-      this.notify(`复制失败：${errorMessage(error)}`);
-    }
-  }
-
-  // ── 初始化向导 ────────────────────────────────────────────────────────────
-
-  async ensureRootNote(): Promise<boolean> {
-    const folder = this.getKnowledgeFolder();
-    if (!folder) {
-      this.notify("请先在设置中填写知识区文件夹");
-      return false;
-    }
-    try {
-      await this.ensureFolderExists(folder);
-      const rootPath = this.getRootPath();
-      if (!isInFolder(rootPath, folder) || !rootPath.toLowerCase().endsWith(".md")) {
-        this.notify("根笔记必须在知识区文件夹内，且为 Markdown 笔记；请到设置中修改根笔记");
-        return false;
-      }
-      const existing = this.app.vault.getAbstractFileByPath(rootPath);
-      if (existing instanceof TFile) {
-        await this.rebuildIndex();
-      } else if (existing) {
-        this.notify(`根笔记路径被其它内容占用：${rootPath}`);
-        return false;
-      } else {
-        await this.ensureFolderForPath(rootPath);
-        await this.app.vault.create(rootPath, "");
-        await this.rebuildIndex();
-      }
-      if (!this.data.ui.centerPath) {
-        this.data.ui.centerPath = rootPath;
-      }
-      await this.persist();
-      this.refreshViews();
-      return true;
-    } catch (error) {
-      this.notify(`创建根笔记失败：${errorMessage(error)}`, 7000);
-      return false;
-    }
-  }
-
-  openPluginSettings(): void {
-    const setting = (this.app as unknown as { setting?: { openTabById?: (id: string) => void } }).setting;
-    setting?.openTabById?.(KMB_PLUGIN_ID);
-  }
-
-  showHelp(): void {
-    new HelpModal(this.app).open();
-  }
-
-  // ── 命令 ──────────────────────────────────────────────────────────────────
-
-  private withSelected(action: (path: string) => void | Promise<void>): void {
-    const path = this.selectedPath;
-    if (!path || !this.graph.has(path)) {
-      this.notify("请先在知识区视图中选中一个节点");
-      return;
-    }
-    void action(path);
-  }
-
-  private candidates(exclude: string[] = []): { path: string; title: string; subtitle?: string }[] {
-    const excluded = new Set(exclude);
-    return this.graph
-      .nodeList()
-      .filter((node) => !excluded.has(node.path))
-      .map((node) => ({ path: node.path, title: node.title, subtitle: node.path }));
-  }
-
-  private async showPicker(options: TargetPickerOptions): Promise<void> {
-    const view = await this.ensureView("sidebar");
-    if (!view) return;
-    view.openTargetPicker(options);
-  }
-
-  private registerCommands(): void {
-    this.addCommand({
-      id: "open-view-sidebar",
-      name: "打开知识区视图（侧栏）",
-      callback: () => {
-        void this.activateView("sidebar");
-      },
-    });
-    this.addCommand({
-      id: "open-view-main",
-      name: "在主区打开知识区视图",
-      callback: () => {
-        void this.activateView("main");
-      },
-    });
-    this.addCommand({
-      id: "search",
-      name: "搜索知识区",
-      callback: () => {
-        void this.ensureView("sidebar").then((view) => view?.focusSearch());
-      },
-    });
-    this.addCommand({
-      id: "toggle-mode",
-      name: "切换聚焦 / 全局视图",
-      callback: () => {
-        const next = this.data.ui.mode === "focus" ? "global" : "focus";
-        this.switchMode(next);
-      },
-    });
-    this.addCommand({
-      id: "set-center",
-      name: "将所选笔记设为中心",
-      callback: () => {
-        this.withSelected((path) => {
-          this.setCenter(path);
-        });
-      },
-    });
-    this.addCommand({
-      id: "set-primary-parent",
-      name: "设为主父…（为所选笔记选择主父）",
-      callback: () => {
-        this.withSelected(async (path) => {
-          const view = await this.ensureView("sidebar");
-          if (!view) return;
-          view.openTargetPicker({
-            title: `把「${this.titleOfPath(path)}」的主父设为…`,
-            candidates: this.candidates([path]),
-            onPick: (target) => {
-              void this.applyPlan(planSetPrimaryParent(this.graph, path, target, this.operationContext()));
-            },
-          });
-        });
-      },
-    });
-    this.addCommand({
-      id: "add-reuse-parent",
-      name: "加为复用父…（为所选笔记选择复用父）",
-      callback: () => {
-        this.withSelected(async (path) => {
-          const view = await this.ensureView("sidebar");
-          if (!view) return;
-          view.openTargetPicker({
-            title: `为「${this.titleOfPath(path)}」添加复用父…`,
-            candidates: this.candidates([path]),
-            onPick: (target) => {
-              void this.applyPlan(planAddReuseParent(this.graph, path, target, this.operationContext()));
-            },
-          });
-        });
-      },
-    });
-    this.addCommand({
-      id: "disconnect-primary",
-      name: "断开所选笔记的主父",
-      callback: () => {
-        this.withSelected((path) => {
-          void this.applyPlan(planDisconnectPrimaryParent(this.graph, path, this.operationContext()));
-        });
-      },
-    });
-    this.addCommand({
-      id: "disconnect-reuse",
-      name: "断开所选笔记的复用父…",
-      callback: () => {
-        this.withSelected(async (path) => {
-          const reuse = this.graph.getReuseParents(path);
-          if (reuse.length === 0) {
-            this.notify("这篇笔记没有复用父");
-            return;
-          }
-          const view = await this.ensureView("sidebar");
-          if (!view) return;
-          view.openTargetPicker({
-            title: `断开「${this.titleOfPath(path)}」与…的复用父关系`,
-            candidates: reuse.map((target) => ({
-              path: target,
-              title: this.titleOfPath(target),
-              subtitle: target,
-            })),
-            onPick: (target) => {
-              void this.applyPlan(planDisconnectReuseParent(this.graph, path, target));
-            },
-          });
-        });
-      },
-    });
-    this.addCommand({
-      id: "disconnect-related",
-      name: "断开所选笔记的相关…",
-      callback: () => {
-        this.withSelected(async (path) => {
-          const related = this.graph.getRelated(path);
-          if (related.length === 0) {
-            this.notify("这篇笔记没有显式相关");
-            return;
-          }
-          const view = await this.ensureView("sidebar");
-          if (!view) return;
-          view.openTargetPicker({
-            title: `断开「${this.titleOfPath(path)}」与…的相关`,
-            candidates: related.map((target) => ({
-              path: target,
-              title: this.titleOfPath(target),
-              subtitle: target,
-            })),
-            onPick: (target) => {
-              void this.applyPlan(planDisconnectRelated(this.graph, path, target));
-            },
-          });
-        });
-      },
-    });
-    this.addCommand({
-      id: "rename-selected",
-      name: "重命名所选笔记",
-      callback: () => {
-        this.withSelected((path) => this.renameNode(path));
-      },
-    });
-    this.addCommand({
-      id: "delete-selected",
-      name: "删除所选笔记…",
-      callback: () => {
-        this.withSelected((path) => this.deleteNode(path));
-      },
-    });
-    this.addCommand({
-      id: "copy-selected-link",
-      name: "复制所选笔记链接",
-      callback: () => {
-        this.withSelected((path) => this.copyNodeLink(path));
-      },
-    });
-    this.addCommand({
-      id: "toggle-problems",
-      name: "打开 / 关闭问题列表",
-      callback: () => {
-        this.setProblemsOpen(!this.data.ui.problemsOpen);
-        void this.ensureView("sidebar");
-      },
-    });
-    this.addCommand({
-      id: "rebuild-index",
-      name: "重建知识区索引",
-      callback: () => {
-        void this.rebuildIndex().then(() => {
-          this.notify("已重建索引");
-        });
-      },
-    });
-    this.addCommand({
-      id: "ensure-root",
-      name: "创建根笔记（初始化知识区）",
-      callback: () => {
-        void this.ensureRootNote();
-      },
-    });
-    this.addCommand({
-      id: "show-help",
-      name: "快捷键帮助",
-      callback: () => {
-        void this.ensureView("sidebar").then(() => this.showHelp());
-      },
-    });
-  }
-
-  // ── 供视图调用 ────────────────────────────────────────────────────────────
-
-  applyRelationAction(centerPath: string, action: "child" | "parent" | "related" | "sibling", input: string, existingPath: string | null): Promise<boolean> {
-    return this.applyPlan(planRelationAction(this.graph, centerPath, action, input, existingPath, this.operationContext()));
-  }
-
-  applyRepair(issueId: string): Promise<boolean> {
-    const issue = this.graph.issues.find((entry) => entry.id === issueId);
-    if (!issue) {
-      this.notify("问题已变化，请重试");
-      return Promise.resolve(false);
-    }
-    return this.applyPlan(planRepair(this.graph, issue));
-  }
-
-  getRelatedSources(nodePath: string, neighborPath: string): string[] {
-    return this.graph.getRelatedSources(nodePath, neighborPath);
-  }
-
-  getNativeOutgoing(path: string): NativeLink[] {
-    return this.linkIndex.getOutgoing(path);
-  }
-
-  getNativeIncoming(path: string): string[] {
-    return this.linkIndex.getIncoming(path);
+  private async persist(): Promise<void> {
+    await this.saveData(this.data);
   }
 }
-

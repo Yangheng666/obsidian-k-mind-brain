@@ -14,6 +14,7 @@ export function normalizeVaultPath(input: string): string {
   let value = input.trim().replace(/\\/g, "/");
   value = value.replace(/^\.\//, "").replace(/^\/+/, "");
   value = value.replace(/\/+/g, "/");
+  while (value.endsWith("/")) value = value.slice(0, -1);
   return value === "." ? "" : value;
 }
 

@@ -1,32 +1,29 @@
 import { defaultRootPath, normalizeFolderPath, normalizeMdPath, normalizeVaultPath } from "./core/paths";
-import { KMB_DATA_SCHEMA_VERSION, type GlobalDepth, type KmbData, type KmbSettings, type KmbUiState } from "./types";
+import {
+  KMB_DATA_SCHEMA_VERSION,
+  type DeleteReminderMode,
+  type KmbData,
+  type KmbSettings,
+  type KmbUiState,
+} from "./types";
+
+export const DEFAULT_KNOWLEDGE_FOLDER = "个人知识区";
+export const DEFAULT_AREA_LIMIT = 6;
 
 export function createDefaultSettings(): KmbSettings {
   return {
-    knowledgeFolder: "个人知识区",
+    knowledgeFolder: DEFAULT_KNOWLEDGE_FOLDER,
     rootPath: "",
-    newNoteSubfolder: "",
-    areaLimit: 8,
-    globalDefaultDepth: 2,
-    showObsidianLinks: true,
-    syncCenterWithActive: false,
+    areaLimit: DEFAULT_AREA_LIMIT,
+    deleteReminder: "always",
   };
 }
 
 export function createDefaultUi(): KmbUiState {
-  return {
-    centerPath: "",
-    mode: "focus",
-    globalDepth: 2,
-    collapsed: [],
-    locallyExpanded: [],
-    zoom: 1,
-    trayCollapsed: false,
-    problemsOpen: false,
-  };
+  return { centerPath: "" };
 }
 
-export function createDefaultKmbData(): KmbData {
+export function createDefaultData(): KmbData {
   return {
     schemaVersion: KMB_DATA_SCHEMA_VERSION,
     settings: createDefaultSettings(),
@@ -38,76 +35,47 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function normalizeDepth(value: unknown, fallback: GlobalDepth): GlobalDepth {
-  if (value === -1 || value === "all" || value === "全部") return -1;
-  if (value === 3 || value === "3") return 3;
-  if (value === 2 || value === "2") return 2;
-  return fallback;
-}
-
-function normalizeStringArray(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const entry of value) {
-    if (typeof entry !== "string") continue;
-    const path = normalizeVaultPath(entry);
-    if (path.length === 0 || seen.has(path)) continue;
-    seen.add(path);
-    result.push(path);
-  }
-  return result;
-}
-
-/** 接受缺失 / 手改的 data.json，总是返回完整数据。 */
+/** 接受旧版 / 缺失 / 手改的 data.json，总是返回本版本需要的字段。 */
 export function normalizeKmbData(raw: unknown): KmbData {
-  const defaults = createDefaultKmbData();
+  const defaults = createDefaultData();
   if (!isRecord(raw)) return defaults;
-  const rawSettings = isRecord(raw.settings) ? raw.settings : {};
+  const rawSettings = isRecord(raw.settings) ? raw.settings : raw;
   const rawUi = isRecord(raw.ui) ? raw.ui : {};
 
-  const knowledgeFolder = normalizeFolderPath(
-    typeof rawSettings.knowledgeFolder === "string" ? rawSettings.knowledgeFolder : defaults.settings.knowledgeFolder
+  const folderRaw =
+    typeof rawSettings.knowledgeFolder === "string"
+      ? rawSettings.knowledgeFolder
+      : defaults.settings.knowledgeFolder;
+  const knowledgeFolder = normalizeFolderPath(folderRaw) || DEFAULT_KNOWLEDGE_FOLDER;
+  // 根笔记也必须是知识区内节点；区外路径保留原值，由设置页提示、视图给出明确设置引导，
+  // 不在读取设置时静默丢弃用户的自定义根路径。
+  const rootPath = normalizeMdPath(
+    typeof rawSettings.rootPath === "string" ? rawSettings.rootPath : ""
   );
-  const rootPath = normalizeMdPath(typeof rawSettings.rootPath === "string" ? rawSettings.rootPath : "");
-  const newNoteSubfolder = normalizeFolderPath(
-    typeof rawSettings.newNoteSubfolder === "string" ? rawSettings.newNoteSubfolder : ""
+
+  const rawLimit =
+    typeof rawSettings.areaLimit === "number" ? rawSettings.areaLimit : defaults.settings.areaLimit;
+  const areaLimit = Math.max(
+    1,
+    Math.min(30, Math.round(Number.isFinite(rawLimit) ? rawLimit : DEFAULT_AREA_LIMIT))
   );
-  const rawLimit = typeof rawSettings.areaLimit === "number" ? rawSettings.areaLimit : defaults.settings.areaLimit;
-  const areaLimit = Math.max(1, Math.min(50, Math.round(Number.isFinite(rawLimit) ? rawLimit : 8)));
+  const rawReminder = rawSettings.deleteReminder;
+  const deleteReminder: DeleteReminderMode =
+    rawReminder === "always" || rawReminder === "batch" || rawReminder === "never"
+      ? rawReminder
+      : defaults.settings.deleteReminder;
 
-  const settings: KmbSettings = {
-    knowledgeFolder,
-    rootPath,
-    newNoteSubfolder,
-    areaLimit,
-    globalDefaultDepth: normalizeDepth(rawSettings.globalDefaultDepth, defaults.settings.globalDefaultDepth),
-    showObsidianLinks:
-      typeof rawSettings.showObsidianLinks === "boolean"
-        ? rawSettings.showObsidianLinks
-        : defaults.settings.showObsidianLinks,
-    syncCenterWithActive:
-      typeof rawSettings.syncCenterWithActive === "boolean"
-        ? rawSettings.syncCenterWithActive
-        : defaults.settings.syncCenterWithActive,
+  return {
+    schemaVersion: KMB_DATA_SCHEMA_VERSION,
+    settings: { knowledgeFolder, rootPath, areaLimit, deleteReminder },
+    ui: {
+      centerPath: normalizeVaultPath(typeof rawUi.centerPath === "string" ? rawUi.centerPath : ""),
+    },
   };
-
-  const zoomRaw = typeof rawUi.zoom === "number" && Number.isFinite(rawUi.zoom) ? rawUi.zoom : 1;
-  const ui: KmbUiState = {
-    centerPath: normalizeVaultPath(typeof rawUi.centerPath === "string" ? rawUi.centerPath : ""),
-    mode: rawUi.mode === "global" ? "global" : "focus",
-    globalDepth: normalizeDepth(rawUi.globalDepth, settings.globalDefaultDepth),
-    collapsed: normalizeStringArray(rawUi.collapsed),
-    locallyExpanded: normalizeStringArray(rawUi.locallyExpanded),
-    zoom: Math.max(0.5, Math.min(2, zoomRaw)),
-    trayCollapsed: rawUi.trayCollapsed === true,
-    problemsOpen: rawUi.problemsOpen === true,
-  };
-
-  return { schemaVersion: KMB_DATA_SCHEMA_VERSION, settings, ui };
 }
 
 export function effectiveRootPath(data: KmbData): string {
-  if (data.settings.rootPath.length > 0) return data.settings.rootPath;
-  return defaultRootPath(data.settings.knowledgeFolder);
+  return data.settings.rootPath.length > 0
+    ? data.settings.rootPath
+    : defaultRootPath(data.settings.knowledgeFolder);
 }
