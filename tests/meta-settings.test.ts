@@ -29,6 +29,12 @@ describe("frontmatter 读取（单父）", () => {
     });
     expect(meta.parentLinks).toEqual(["B", "C"]);
   });
+
+  it("读取 kmb_color（只接受 #RRGGBB），非法颜色忽略", () => {
+    expect(rawMetaFromFrontmatter("A.md", { kmb_color: "#a1b2c3" }).color).toBe("#A1B2C3");
+    expect(rawMetaFromFrontmatter("A.md", { kmb_color: "red" }).color).toBeNull();
+    expect(rawMetaFromFrontmatter("A.md", {}).color).toBeNull();
+  });
 });
 
 describe("设置归一化与根路径", () => {

@@ -1,6 +1,7 @@
 import { ItemView, Menu, TFolder, type WorkspaceLeaf } from "obsidian";
 
 import { KMB_ICON, KMB_VIEW_TYPE } from "../constants";
+import { hexToRgba, textColorForBackground } from "../core/color";
 import { buildFocusModel, type FocusModel } from "../core/focus";
 import {
   buildGlobalLayout,
@@ -10,6 +11,12 @@ import {
   type GlobalLayoutNode,
 } from "../core/global";
 import type { GraphIssue, KnowledgeGraph } from "../core/graph";
+import {
+  estimateTextWidth,
+  nodeMetrics,
+  nodeSizeFromTextWidth,
+  type NodeSize,
+} from "../core/node-style";
 import { isInFolder } from "../core/paths";
 import { planNodeDetach, planParentChange } from "../core/relation";
 import {
@@ -90,6 +97,8 @@ export class KmbFocusView extends ItemView {
   private dragPreviewOverlayEl: SVGSVGElement | null = null;
   private dragPreviewLineEl: SVGPathElement | null = null;
   private dragPreviewLabelEl: HTMLElement | null = null;
+  private measureCtx: CanvasRenderingContext2D | null = null;
+  private measureFontFamily: string | null = null;
   private trayCollapsed = false;
   private trayEl: HTMLElement | null = null;
   private readonly subViewStack: CenterViewSnapshot[] = [];
@@ -958,8 +967,51 @@ export class KmbFocusView extends ItemView {
     return svg;
   }
 
+  /** 用与节点相同的字体测量标题宽度；没有 canvas 时退回保守估算。 */
+  private measureTextWidth(title: string, isRoot: boolean): number {
+    const metrics = nodeMetrics(isRoot);
+    if (!this.measureCtx) {
+      const doc = this.contentEl.ownerDocument;
+      const canvas = doc.createElement("canvas");
+      this.measureCtx = canvas.getContext("2d");
+      this.measureFontFamily =
+        getComputedStyle(this.contentEl).fontFamily || getComputedStyle(doc.body).fontFamily;
+    }
+    if (!this.measureCtx) return estimateTextWidth(title, metrics.fontSize);
+    this.measureCtx.font = `${metrics.fontWeight} ${metrics.fontSize}px ${this.measureFontFamily}`;
+    return this.measureCtx.measureText(title).width;
+  }
+
+  private nodeSizeFor(title: string, isRoot: boolean): NodeSize {
+    return nodeSizeFromTextWidth(this.measureTextWidth(title, isRoot), isRoot);
+  }
+
   private buildFocusCanvas(model: FocusModel, linkItems: NativeLinkEntry[]): CanvasBuild {
+    const graph = this.plugin.graph;
+    const nodeWidth = (path: string, isRoot = false, extra = 0): number =>
+      this.nodeSizeFor(graph.get(path)?.title ?? path, isRoot).width + extra;
+    const centerWidth = nodeWidth(model.center, true);
+    const parentWidth = model.parent ? nodeWidth(model.parent) : 0;
+    const widestSibling = model.siblings.reduce(
+      (max, path) => Math.max(max, nodeWidth(path)),
+      0
+    );
+    const widestLink = linkItems.reduce((max, item) => Math.max(max, nodeWidth(item.path, false, 18)), 0);
+    const widestChild = model.children.reduce((max, path) => Math.max(max, nodeWidth(path)), 0);
+    const childColumns = Math.min(2, model.children.length);
+    const childrenListWidth =
+      model.children.length > 0
+        ? Math.max(320, widestChild * childColumns + (childColumns - 1) * 6)
+        : 0;
+    const canvasWidth = Math.ceil(
+      Math.max(
+        760,
+        2 * Math.max(widestSibling, widestLink) + Math.max(centerWidth, parentWidth) + 2 * 10 + 20 + 4,
+        childrenListWidth + 20 + 4
+      )
+    );
     const mapEl = createDiv("kmb-focus-map kmb-canvas");
+    mapEl.style.width = `${canvasWidth}px`;
     const svg = this.createEdgeSvg();
     mapEl.append(svg);
     this.nodeRefs = { parent: null, center: null, children: [], siblings: [], links: [] };
@@ -1006,6 +1058,10 @@ export class KmbFocusView extends ItemView {
         this.nodeRefs.children.push(el);
       }
       mapEl.append(zone);
+      const childList = mapEl.querySelector<HTMLElement>(".kmb-zone-children .kmb-node-list");
+      if (childList) {
+        childList.style.maxWidth = `${Math.min(canvasWidth - 20, childrenListWidth)}px`;
+      }
     }
 
     return { mapEl, svgEl: svg };
@@ -1034,6 +1090,7 @@ export class KmbFocusView extends ItemView {
     const layout = buildGlobalLayout(graph, centerPath, {
       maxDepth,
       collapsed: this.collapsedNodes,
+      measureNodeSize: (title, depth) => this.nodeSizeFor(title, depth === 0),
     });
     const mapEl = createDiv("kmb-global-map kmb-canvas");
     mapEl.style.width = `${layout.width}px`;
@@ -1197,6 +1254,14 @@ export class KmbFocusView extends ItemView {
     const node = this.plugin.graph.get(path);
     const button = createButton(`kmb-node kmb-node-${kind}`, "");
     button.dataset.path = path;
+    if (node?.color) {
+      button.dataset.color = node.color;
+      button.style.setProperty("--kmb-node-bg", node.color);
+      button.style.setProperty("--kmb-node-bg-center", node.color);
+      button.style.setProperty("--kmb-node-fg", textColorForBackground(node.color));
+      button.style.setProperty("--kmb-node-border", "rgba(0, 0, 0, 0.28)");
+      button.style.setProperty("--kmb-node-glow", hexToRgba(node.color, 0.28));
+    }
     if (kind === "link" && direction) {
       button.addClass(`kmb-link-${direction}`);
       const badge = document.createElement("span");
@@ -1370,6 +1435,9 @@ export class KmbFocusView extends ItemView {
       );
       menu.addItem((item) =>
         item.setTitle("复制 Obsidian 链接").onClick(() => void this.plugin.copyObsidianLink(path))
+      );
+      menu.addItem((item) =>
+        item.setTitle("节点颜色…").onClick(() => this.plugin.openNodeColorPicker(path))
       );
       menu.addSeparator();
     } else {

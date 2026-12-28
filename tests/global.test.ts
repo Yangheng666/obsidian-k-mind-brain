@@ -250,3 +250,27 @@ describe("buildGlobalLayout 深链（迭代遍历）", () => {
     expect(all.nodes.map((node) => node.path).sort()).toEqual(chain.map((node) => node.path).sort());
   });
 });
+
+describe("buildGlobalLayout 可变节点尺寸", () => {
+  it("按 measureNodeSize 使用每个节点的实际宽高，根仍居中、左右展开", () => {
+    const graph = makeGraph();
+    const layout = buildGlobalLayout(graph, "Root.md", {
+      maxDepth: 2,
+      measureNodeSize: (title, depth) => ({
+        width: depth === 0 ? 200 : 80 + title.length * 10,
+        height: depth === 0 ? 43 : 33,
+      }),
+    });
+    const nodes = byPath(layout);
+    expect(nodes.get("Root.md")!.width).toBe(200);
+    expect(nodes.get("Root.md")!.height).toBe(43);
+    expect(nodes.get("A.md")!.width).toBe(90);
+    expect(nodes.get("A.md")!.height).toBe(33);
+    expect(nodes.get("Root.md")!.x).toBe(layout.width / 2);
+    expect(nodes.get("A.md")!.x).toBeLessThan(nodes.get("Root.md")!.x);
+    expect(nodes.get("C.md")!.x).toBeGreaterThan(nodes.get("Root.md")!.x);
+    expect(nodes.get("A1.md")!.x).toBeLessThan(nodes.get("A.md")!.x);
+    expect(nodes.get("C1.md")!.x).toBeGreaterThan(nodes.get("C.md")!.x);
+    expect(layout.width).toBeGreaterThanOrEqual(GLOBAL_MIN_WIDTH);
+  });
+});

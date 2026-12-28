@@ -1,5 +1,6 @@
 import type { KnowledgeGraph } from "./graph";
 import { compareTitles } from "./links";
+import { nodeSizeForTitle, type NodeSize } from "./node-style";
 
 export const GLOBAL_MIN_WIDTH = 760;
 export const GLOBAL_MIN_HEIGHT = 760;
@@ -57,6 +58,8 @@ export interface GlobalLayoutOptions {
   /** 中心以下展开层数；Infinity 表示全部。 */
   maxDepth: number;
   collapsed?: ReadonlySet<string>;
+  /** 按节点标题和深度测量宽高；未提供时使用 node-style 的默认估算。 */
+  measureNodeSize?: (title: string, depth: number) => NodeSize;
 }
 
 interface DraftNode {
@@ -76,14 +79,6 @@ interface DraftNode {
   children: DraftNode[];
   x: number;
   y: number;
-}
-
-function nodeWidthForDepth(depth: number): number {
-  return depth === 0 ? GLOBAL_ROOT_WIDTH : GLOBAL_NODE_WIDTH;
-}
-
-function nodeHeightForDepth(depth: number): number {
-  return depth === 0 ? GLOBAL_ROOT_HEIGHT : GLOBAL_NODE_HEIGHT;
 }
 
 function compareDraftTitles(graph: KnowledgeGraph, a: DraftNode, b: DraftNode): number {
@@ -118,7 +113,8 @@ function buildDraftTree(
   graph: KnowledgeGraph,
   centerPath: string,
   maxDepth: number,
-  collapsedSet: ReadonlySet<string>
+  collapsedSet: ReadonlySet<string>,
+  measureNodeSize?: (title: string, depth: number) => NodeSize
 ): DraftNode {
   const ancestors = new Set<string>([centerPath]);
 
@@ -129,11 +125,13 @@ function buildDraftTree(
     safeChildren: string[]
   ): DraftNode => {
     const hasChildren = safeChildren.length > 0;
-    const nodeWidth = nodeWidthForDepth(depth);
-    const nodeHeight = nodeHeightForDepth(depth);
+    const title = graph.get(path)?.title ?? path;
+    const measured = measureNodeSize?.(title, depth) ?? nodeSizeForTitle(title, depth === 0);
+    const nodeWidth = Math.max(1, Math.ceil(measured.width));
+    const nodeHeight = Math.max(1, Math.ceil(measured.height));
     return {
       path,
-      title: graph.get(path)?.title ?? path,
+      title,
       depth,
       side: "center",
       parentPath,
@@ -235,7 +233,13 @@ export function buildGlobalLayout(
   if (!graph.has(centerPath)) return empty;
 
   const collapsed = options.collapsed ?? new Set<string>();
-  const rootDraft = buildDraftTree(graph, centerPath, options.maxDepth, collapsed);
+  const rootDraft = buildDraftTree(
+    graph,
+    centerPath,
+    options.maxDepth,
+    collapsed,
+    options.measureNodeSize
+  );
 
   // 第一层：按子树大小从大到小贪心分配到当前较轻的一侧。
   const orderedBranches = rootDraft.children;
@@ -281,16 +285,21 @@ export function buildGlobalLayout(
         current.node.children.reduce((sum, child) => sum + child.blockHeight, 0) +
         V_GAP * (current.node.children.length - 1);
       const sign = current.node.side === "left" ? -1 : 1;
-      const childX =
-        currentX + sign * (current.node.nodeWidth / 2 + H_GAP + GLOBAL_NODE_WIDTH / 2);
       let top = currentY - totalChildrenHeight / 2;
-      const positioned: { node: DraftNode; y: number }[] = [];
+      const positioned: { node: DraftNode; x: number; y: number }[] = [];
       for (const child of current.node.children) {
-        positioned.push({ node: child, y: top + child.blockHeight / 2 });
+        // 子节点按自身宽度贴到父节点外侧；左右两侧分别以右侧 / 左侧为对齐边。
+        const childX =
+          currentX + sign * (current.node.nodeWidth / 2 + H_GAP + child.nodeWidth / 2);
+        positioned.push({ node: child, x: childX, y: top + child.blockHeight / 2 });
         top += child.blockHeight + V_GAP;
       }
       for (let index = positioned.length - 1; index >= 0; index -= 1) {
-        stack.push({ node: positioned[index].node, x: childX, yCenter: positioned[index].y });
+        stack.push({
+          node: positioned[index].node,
+          x: positioned[index].x,
+          yCenter: positioned[index].y,
+        });
       }
     }
   };
@@ -301,9 +310,9 @@ export function buildGlobalLayout(
       branches.reduce((sum, branch) => sum + branch.blockHeight, 0) +
       V_GAP * (branches.length - 1);
     const sign = side === "left" ? -1 : 1;
-    const x = sign * (GLOBAL_ROOT_WIDTH / 2 + H_GAP + GLOBAL_NODE_WIDTH / 2);
     let top = -totalHeight / 2;
     for (const branch of branches) {
+      const x = sign * (rootDraft.nodeWidth / 2 + H_GAP + branch.nodeWidth / 2);
       const centerY = top + branch.blockHeight / 2;
       layoutBranch(branch, x, centerY);
       top += branch.blockHeight + V_GAP;

@@ -1,4 +1,5 @@
 import { compareTitles } from "./links";
+import { normalizeHexColor } from "./color";
 
 export type LinkStatus = "ok" | "missing" | "outside" | "self";
 
@@ -14,6 +15,7 @@ export interface RawNodeInput {
   title: string;
   aliases: string[];
   parentLinks: string[];
+  color?: string | null;
 }
 
 export interface GraphNode {
@@ -23,6 +25,8 @@ export interface GraphNode {
   parentPath: string | null;
   parentLink: string | null;
   parentStatus: LinkStatus | null;
+  /** 用户手动选择的节点颜色（#RRGGBB）；null 表示使用默认色。 */
+  color: string | null;
 }
 
 export type IssueKind =
@@ -67,6 +71,7 @@ export class KnowledgeGraph {
         parentPath: null,
         parentLink: null,
         parentStatus: null,
+        color: normalizeHexColor(input.color),
       });
     }
 

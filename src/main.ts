@@ -11,6 +11,7 @@ import {
 import { KMB_ICON, KMB_PLUGIN_ID, KMB_VIEW_TYPE } from "./constants";
 import { KnowledgeGraph, type GraphIssue, type RawNodeInput } from "./core/graph";
 import { rawMetaFromFrontmatter } from "./core/meta";
+import { normalizeHexColor } from "./core/color";
 import {
   buildLinkZoneItems,
   buildNativeLinkIndex,
@@ -45,6 +46,7 @@ import type { KmbData, KmbSettings } from "./types";
 import { KmbFocusView } from "./view/focus-view";
 import { KmbRelationModal } from "./view/relation-modal";
 import { confirmDialog } from "./view/confirm-modal";
+import { KmbColorModal } from "./view/color-modal";
 
 type SettingsOpener = {
   open?: () => void;
@@ -340,6 +342,7 @@ export default class KMindBrainPlugin extends Plugin {
         title: meta.title,
         aliases: meta.aliases,
         parentLinks: meta.parentLinks,
+        color: meta.color,
       };
     });
 
@@ -623,6 +626,49 @@ export default class KMindBrainPlugin extends Plugin {
       if (modal.containerEl.isConnected) modal.close();
     });
     modal.open();
+  }
+
+  openNodeColorPicker(path: string): void {
+    if (!this.graph.has(path)) {
+      new Notice("K-Mind-Brain：找不到要设置颜色的节点");
+      return;
+    }
+    const modal = new KmbColorModal(this.app, this, path);
+    this.register(() => {
+      if (modal.containerEl.isConnected) modal.close();
+    });
+    modal.open();
+  }
+
+  /** 手动节点颜色：写入 / 删除笔记属性 kmb_color；不涉及 kq 语义。 */
+  async setNodeColor(path: string, color: string | null): Promise<boolean> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) {
+      new Notice("K-Mind-Brain：找不到要设置颜色的笔记");
+      return false;
+    }
+    const normalized = color === null ? null : normalizeHexColor(color);
+    if (color !== null && normalized === null) {
+      new Notice("K-Mind-Brain：颜色格式无效（应为 #RRGGBB）");
+      return false;
+    }
+    if ((this.graph.get(path)?.color ?? null) === normalized) return true;
+    try {
+      await this.app.fileManager.processFrontMatter(file, (frontmatter) => {
+        if (normalized === null) delete frontmatter.kmb_color;
+        else frontmatter.kmb_color = normalized;
+      });
+      await this.waitForFrontmatter(
+        path,
+        (frontmatter) => normalizeHexColor(frontmatter?.kmb_color) === normalized
+      );
+      this.rebuildGraph();
+      new Notice("K-Mind-Brain：已更新节点颜色");
+      return true;
+    } catch (error) {
+      new Notice(`K-Mind-Brain：设置节点颜色失败（${this.errorMessage(error)}）`);
+      return false;
+    }
   }
 
   newNotePathForTitle(title: string): string {
