@@ -942,11 +942,30 @@ body.theme-dark .kmb-zone-label {
 
 .kmb-drag-preview-line {
   fill: none;
-  stroke: var(--kmb-dot-color);
-  stroke-width: 2;
-  stroke-dasharray: 5 4;
+  stroke: #ffc732;
+  stroke-width: 4;
   stroke-linecap: round;
-  filter: drop-shadow(0 0 2px rgba(76, 141, 255, 0.45));
+  stroke-linejoin: round;
+  filter: drop-shadow(0 0 2px rgba(255, 199, 50, 0.55));
+  animation: kmb-preview-breathe 1.5s ease-in-out infinite;
+}
+
+@keyframes kmb-preview-breathe {
+  0%,
+  100% {
+    stroke-opacity: 0.85;
+    filter: drop-shadow(0 0 2px rgba(255, 199, 50, 0.5));
+  }
+  50% {
+    stroke-opacity: 1;
+    filter: drop-shadow(0 0 8px rgba(255, 199, 50, 0.95));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kmb-drag-preview-line {
+    animation: none;
+  }
 }
 
 .kmb-drag-preview-label {
