@@ -156,7 +156,7 @@ export class KmbSettingTab extends PluginSettingTab {
 
     new Setting(containerEl)
       .setName("删除提醒")
-      .setDesc("通过节点右键菜单删除笔记时是否先确认；删除仍走 Obsidian 自己的回收站 / 删除设置。多选：Ctrl / Cmd + 单击节点。")
+      .setDesc("通过节点右键菜单删除笔记时是否先确认；删除仍走 Obsidian 自己的回收站 / 删除设置。多选：Shift + 单击节点。")
       .addDropdown((dropdown) => {
         dropdown
           .addOptions({

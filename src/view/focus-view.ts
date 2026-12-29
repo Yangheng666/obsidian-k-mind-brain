@@ -30,6 +30,11 @@ import {
   type NativeLinkDirection,
   type NativeLinkEntry,
 } from "../core/native-links";
+import {
+  resolveNodeClickAction,
+  resolveNoteOpenMode,
+  type NoteOpenMode,
+} from "../core/note-open";
 import type KMindBrainPlugin from "../main";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -40,6 +45,17 @@ const ZOOM_STEP = 0.1;
 type NodeKind = "center" | "parent" | "child" | "sibling" | "link" | "global";
 type ViewMode = "focus" | "global";
 type GlobalLevel = 2 | 3 | "all";
+
+const OPEN_MENU_ITEMS: { mode: NoteOpenMode; title: string }[] = [
+  { mode: "reuse", title: "打开笔记" },
+  { mode: "new-tab", title: "在新标签页打开" },
+  { mode: "split-right", title: "在右侧分屏打开" },
+  { mode: "split-down", title: "在下方分屏打开" },
+];
+
+const NODE_OPEN_HINT =
+  "单击打开 · Shift+单击 多选\n" +
+  "Ctrl/Cmd+单击 新标签页 · Ctrl/Cmd+Alt/Option+单击 右侧分屏 · 右键更多";
 
 interface NodeRefs {
   parent: HTMLElement | null;
@@ -674,7 +690,7 @@ export class KmbFocusView extends ItemView {
       event.stopPropagation();
       const hit =
         this.searchResults[this.searchActiveIndex] ?? this.searchResults[0];
-      if (hit) void this.chooseSearchHit(hit.path);
+      if (hit) void this.chooseSearchHit(hit.path, resolveNoteOpenMode(event));
       return;
     }
     if (event.key === "Escape") {
@@ -737,7 +753,15 @@ export class KmbFocusView extends ItemView {
         hit.path.replace(/\.md$/i, "")
       );
       row.append(titleRow, pathRow);
-      row.addEventListener("click", () => void this.chooseSearchHit(hit.path));
+      row.addEventListener("click", (event) => {
+        if (event.detail > 1) return;
+        void this.chooseSearchHit(hit.path, resolveNoteOpenMode(event));
+      });
+      row.addEventListener("auxclick", (event) => {
+        if (event.button !== 1) return;
+        event.preventDefault();
+        void this.chooseSearchHit(hit.path, "new-tab");
+      });
       container.append(row);
     });
     if (result.totalMatches > result.hits.length) {
@@ -774,7 +798,10 @@ export class KmbFocusView extends ItemView {
     row?.scrollIntoView({ block: "nearest" });
   }
 
-  private async chooseSearchHit(path: string): Promise<void> {
+  private async chooseSearchHit(
+    path: string,
+    openMode: NoteOpenMode = "reuse"
+  ): Promise<void> {
     if (!this.plugin.graph.has(path)) return;
     const enterAsSubView = !this.plugin.graph.isConnectedToRoot(path);
     this.searchExpanded = false;
@@ -789,7 +816,7 @@ export class KmbFocusView extends ItemView {
     } else {
       await this.plugin.setCenter(path);
     }
-    await this.plugin.openNode(path);
+    await this.plugin.openNode(path, openMode);
   }
 
   private buildModeSwitch(): HTMLElement {
@@ -1283,7 +1310,6 @@ export class KmbFocusView extends ItemView {
     button.append(label);
     const directionText =
       kind === "link" && direction ? `\n${NATIVE_LINK_DIRECTION_LABEL[direction]}` : "";
-    button.title = `${path}${directionText}`;
     if (this.selectedPaths.has(path)) button.addClass("is-selected");
     if (kind !== "global") {
       const hasChildren = this.plugin.graph.getChildren(path).length > 0;
@@ -1300,22 +1326,25 @@ export class KmbFocusView extends ItemView {
     if (draggable) button.addClass("is-draggable");
 
     const issues = this.plugin.graph.getIssuesFor(path);
-    if (issues.length > 0) {
-      button.addClass("has-issue");
-      button.title = `${path}${directionText}\n${issues
-        .map((issue) => `· ${issue.message}`)
-        .join("\n")}`;
-    }
+    if (issues.length > 0) button.addClass("has-issue");
+    const issueText =
+      issues.length > 0
+        ? `\n${issues.map((issue) => `· ${issue.message}`).join("\n")}`
+        : "";
+    button.title = `${path}${directionText}${issueText}\n${NODE_OPEN_HINT}`;
 
     button.addEventListener("click", (event) => {
-      if (event.ctrlKey || event.metaKey) {
+      if (event.detail > 1) return;
+      const action = resolveNodeClickAction(event);
+      if (action === "select") {
         event.preventDefault();
         this.toggleSelectedPath(path);
         return;
       }
+      if (action !== "reuse") event.preventDefault();
       this.selectedPaths = new Set([path]);
       this.updateSelection();
-      void this.plugin.openNode(path);
+      void this.plugin.openNode(path, action);
     });
     button.addEventListener("dblclick", (event) => {
       event.preventDefault();
@@ -1326,6 +1355,11 @@ export class KmbFocusView extends ItemView {
       event.preventDefault();
       event.stopPropagation();
       this.openNodeMenu(event, path);
+    });
+    button.addEventListener("auxclick", (event) => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      void this.plugin.openNode(path, "new-tab");
     });
     if (draggable) {
       button.addEventListener("dragstart", (event) => {
@@ -1446,9 +1480,13 @@ export class KmbFocusView extends ItemView {
     const includesRoot = targets.includes(this.plugin.getRootPath());
     const menu = new Menu();
     if (single) {
-      menu.addItem((item) =>
-        item.setTitle("打开笔记").onClick(() => void this.plugin.openNode(path))
-      );
+      for (const entry of OPEN_MENU_ITEMS) {
+        menu.addItem((item) =>
+          item
+            .setTitle(entry.title)
+            .onClick(() => void this.plugin.openNode(path, entry.mode))
+        );
+      }
       menu.addItem((item) =>
         item.setTitle("设为中心").onClick(() => {
           if (fromTray) this.enterTrayView(path);
@@ -1919,7 +1957,15 @@ export class KmbFocusView extends ItemView {
           count.title = `${descendants} 篇后代`;
           item.append(count);
         }
-        item.addEventListener("click", () => void this.plugin.openNode(path));
+        item.addEventListener("click", (event) => {
+          if (event.detail > 1) return;
+          void this.plugin.openNode(path, resolveNoteOpenMode(event));
+        });
+        item.addEventListener("auxclick", (event) => {
+          if (event.button !== 1) return;
+          event.preventDefault();
+          void this.plugin.openNode(path, "new-tab");
+        });
         item.addEventListener("dblclick", (event) => {
           event.preventDefault();
           this.enterTrayView(path);

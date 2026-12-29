@@ -14,6 +14,11 @@ import { rawMetaFromFrontmatter } from "./core/meta";
 import { normalizeHexColor } from "./core/color";
 import { normalizeOrder, orderValueForIndex } from "./core/order";
 import {
+  resolveNoteOpenTarget,
+  type MainLeafKind,
+  type NoteOpenMode,
+} from "./core/note-open";
+import {
   buildLinkZoneItems,
   buildNativeLinkIndex,
   NativeLinkIndex,
@@ -922,28 +927,62 @@ export default class KMindBrainPlugin extends Plugin {
     await this.app.vault.createFolder(folder);
   }
 
-  async openNode(path: string): Promise<void> {
+  async openNode(path: string, mode: NoteOpenMode = "reuse"): Promise<void> {
     const file = this.app.vault.getAbstractFileByPath(path);
     if (!(file instanceof TFile)) {
       new Notice("K-Mind-Brain：找不到这篇笔记");
       return;
     }
-    const leaf = this.findEditorLeaf(file);
+    const workspace = this.app.workspace;
+    const existingLeaf = this.findOpenLeafForPath(file);
+    const mainLeaf = workspace.getMostRecentLeaf(workspace.rootSplit);
+    const target = resolveNoteOpenTarget(mode, {
+      hasOpenLeaf: existingLeaf !== null,
+      mainLeafKind: this.describeMainLeaf(mainLeaf),
+      mainLeafPinned: mainLeaf?.getViewState().pinned === true,
+    });
+    if (target === "focus-existing" && existingLeaf) {
+      workspace.setActiveLeaf(existingLeaf, { focus: true });
+      return;
+    }
+    let leaf: WorkspaceLeaf;
+    switch (target) {
+      case "reuse-main":
+        leaf = mainLeaf ?? workspace.getLeaf("tab");
+        break;
+      case "split-right":
+      case "split-down":
+        leaf = mainLeaf
+          ? workspace.createLeafBySplit(
+              mainLeaf,
+              target === "split-right" ? "vertical" : "horizontal",
+              false
+            )
+          : workspace.getLeaf("tab");
+        break;
+      case "new-tab":
+      case "focus-existing":
+      default:
+        leaf = workspace.getLeaf("tab");
+        break;
+    }
     await leaf.openFile(file, { active: true });
   }
 
-  private findEditorLeaf(file: TFile): WorkspaceLeaf {
-    const workspace = this.app.workspace;
-    const markdownLeaves = workspace.getLeavesOfType("markdown");
-    for (const leaf of markdownLeaves) {
+  private findOpenLeafForPath(file: TFile): WorkspaceLeaf | null {
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       if (leaf.view instanceof FileView && leaf.view.file?.path === file.path) return leaf;
     }
-    const active = workspace.activeLeaf;
-    if (active && active.view.getViewType() === "markdown") return active;
-    const recent = workspace.getMostRecentLeaf();
-    if (recent && recent.view.getViewType() === "markdown") return recent;
-    if (markdownLeaves.length > 0) return markdownLeaves[0];
-    return workspace.getLeaf("tab");
+    return null;
+  }
+
+  /** 只看主编辑区最近使用的标签页；焦点在右侧栏时不会把侧栏当成分屏基准。 */
+  private describeMainLeaf(leaf: WorkspaceLeaf | null): MainLeafKind {
+    if (!leaf) return "none";
+    const viewType = leaf.view.getViewType();
+    if (viewType === "markdown") return "markdown";
+    if (viewType === "empty") return "empty";
+    return "other";
   }
 
   private async persist(): Promise<void> {
