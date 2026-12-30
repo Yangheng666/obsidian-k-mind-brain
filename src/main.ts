@@ -19,6 +19,10 @@ import {
   type NoteOpenMode,
 } from "./core/note-open";
 import {
+  planExternalNoteImports,
+  type ExternalNoteImportPlan,
+} from "./core/external-import";
+import {
   buildLinkZoneItems,
   buildNativeLinkIndex,
   NativeLinkIndex,
@@ -459,6 +463,123 @@ export default class KMindBrainPlugin extends Plugin {
     this.selectPath(plan.selectedPath);
     new Notice(`K-Mind-Brain：${plan.message}`, 2600);
     return true;
+  }
+
+  /**
+   * 文件列表拖入知识区外的 Markdown 笔记：原生移动到知识区根目录（不复制），
+   * 再设父（parentPath）或移入未归类（null）。移动或写入失败时回滚。
+   */
+  async importExternalNotes(
+    sourcePaths: string[],
+    parentPath: string | null
+  ): Promise<boolean> {
+    if (parentPath !== null && !this.graph.has(parentPath)) {
+      new Notice("K-Mind-Brain：目标节点已不在知识区", 4000);
+      return false;
+    }
+    const plans = planExternalNoteImports(
+      sourcePaths,
+      this.getKnowledgeFolder(),
+      this.app.vault.getAllLoadedFiles().map((file) => file.path)
+    );
+    if (plans.length === 0) {
+      new Notice("K-Mind-Brain：没有可移入的外部 Markdown 笔记", 2600);
+      return false;
+    }
+
+    const moved: { plan: ExternalNoteImportPlan; file: TFile }[] = [];
+    const rollbackMoves = async (): Promise<number> => {
+      let failures = 0;
+      for (const item of [...moved].reverse()) {
+        const current = this.app.vault.getAbstractFileByPath(item.plan.targetPath);
+        if (!(current instanceof TFile)) {
+          failures += 1;
+          continue;
+        }
+        try {
+          await this.app.fileManager.renameFile(current, item.plan.sourcePath);
+        } catch (error) {
+          failures += 1;
+          console.error(
+            "[K-Mind-Brain] 回滚外部笔记移动失败",
+            item.plan.targetPath,
+            error
+          );
+        }
+      }
+      return failures;
+    };
+    const rollbackNotice = (failures: number): string =>
+      failures > 0
+        ? `；有 ${failures} 篇未能移回原路径，请检查`
+        : "，已移回原路径";
+
+    try {
+      for (const plan of plans) {
+        const source = this.app.vault.getAbstractFileByPath(plan.sourcePath);
+        if (!(source instanceof TFile)) throw new Error(`找不到笔记：${plan.sourcePath}`);
+        await this.ensureFolderForPath(plan.targetPath);
+        await this.app.fileManager.renameFile(source, plan.targetPath);
+        const movedFile = this.app.vault.getAbstractFileByPath(plan.targetPath);
+        if (!(movedFile instanceof TFile)) {
+          throw new Error(`移动后找不到笔记：${plan.targetPath}`);
+        }
+        moved.push({ plan, file: movedFile });
+      }
+      await this.waitForFileCaches(moved.map((item) => item.file));
+
+      const applied = await this.applyRelationSteps(
+        moved.map((item) => ({
+          kind: "update" as const,
+          path: item.plan.targetPath,
+          parentPath,
+        }))
+      );
+      if (!applied.ok) {
+        const failures = await rollbackMoves();
+        this.rebuildGraph();
+        new Notice(
+          `K-Mind-Brain：${applied.message ?? "写入失败"}${rollbackNotice(failures)}`,
+          5000
+        );
+        return false;
+      }
+
+      this.selectPath(moved[0]?.plan.targetPath ?? null);
+      const firstTitle = moved[0]?.file.basename ?? "笔记";
+      const single = moved.length === 1;
+      const targetTitle =
+        parentPath === null ? null : this.graph.get(parentPath)?.title ?? parentPath;
+      const message = single
+        ? targetTitle === null
+          ? `已将「${firstTitle}」移入知识区未归类托盘`
+          : `已将「${firstTitle}」移入知识区并挂到「${targetTitle}」下`
+        : targetTitle === null
+          ? `已将 ${moved.length} 篇笔记移入知识区未归类托盘`
+          : `已将 ${moved.length} 篇笔记移入知识区并挂到「${targetTitle}」下`;
+      new Notice(`K-Mind-Brain：${message}`, 2800);
+      return true;
+    } catch (error) {
+      const failures = await rollbackMoves();
+      this.rebuildGraph();
+      new Notice(
+        `K-Mind-Brain：移入知识区失败（${this.errorMessage(error)}）${rollbackNotice(
+          failures
+        )}`,
+        5000
+      );
+      return false;
+    }
+  }
+
+  /** 移动后先等元数据缓存就绪，保证关系写入失败时能恢复外部笔记原有的 kmb_parent。 */
+  private async waitForFileCaches(files: TFile[]): Promise<void> {
+    if (files.length === 0) return;
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      if (files.every((file) => this.app.metadataCache.getFileCache(file) !== null)) return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
+    }
   }
 
   async copyObsidianLink(path: string): Promise<void> {

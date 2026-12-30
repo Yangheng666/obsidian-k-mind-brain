@@ -1,4 +1,4 @@
-import { ItemView, Menu, TFolder, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Menu, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
 
 import { KMB_ICON, KMB_VIEW_TYPE } from "../constants";
 import { hexToRgba, textColorForBackground } from "../core/color";
@@ -35,6 +35,7 @@ import {
   resolveNoteOpenMode,
   type NoteOpenMode,
 } from "../core/note-open";
+import { filterExternalMarkdownPaths } from "../core/external-import";
 import type KMindBrainPlugin from "../main";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -75,6 +76,17 @@ interface CanvasBuild {
   mapEl: HTMLElement;
   svgEl: SVGSVGElement;
   notice?: string;
+}
+
+interface ObsidianDragManagerLike {
+  draggable?: unknown;
+  getDraggable?: (event: DragEvent) => unknown;
+}
+
+interface ExternalFileDragPayload {
+  type?: unknown;
+  file?: unknown;
+  files?: unknown;
 }
 
 interface ReorderDropIntent {
@@ -192,6 +204,13 @@ export class KmbFocusView extends ItemView {
     this.contentEl.setAttribute("tabindex", "-1");
     this.addAction("settings", "打开 K-Mind-Brain 设置", () => this.plugin.openSettings());
     this.registerDomEvent(this.contentEl, "click", (event) => this.onContentClick(event as MouseEvent));
+    this.registerDomEvent(this.contentEl, "dragover", (event) =>
+      this.onContentDragOver(event as DragEvent)
+    );
+    this.registerDomEvent(this.contentEl, "dragleave", (event) =>
+      this.onContentDragLeave(event as DragEvent)
+    );
+    this.registerDomEvent(this.contentEl, "drop", (event) => this.onContentDrop(event as DragEvent));
     this.registerDomEvent(this.contentEl, "keydown", (event) =>
       this.onViewKeydown(event as KeyboardEvent)
     );
@@ -224,6 +243,33 @@ export class KmbFocusView extends ItemView {
       }
       this.contentEl.focus({ preventScroll: true });
     }
+  }
+
+  /** 文件列表拖入知识区外笔记：空白处不落数据，但吞掉默认拖放并显示空托盘。 */
+  private onContentDragOver(event: DragEvent): void {
+    if (this.readExternalDropPaths(event).length === 0) return;
+    this.setTrayDragVisible(true);
+    if (event.defaultPrevented) return;
+    event.preventDefault();
+    if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+    this.clearDropTargets();
+    this.clearDragPreview();
+  }
+
+  private onContentDragLeave(event: DragEvent): void {
+    const related = event.relatedTarget;
+    if (related instanceof Node && this.contentEl.contains(related)) return;
+    if (this.draggingNodePath || this.draggingUnclassifiedPath) return;
+    this.clearDropTargets();
+    this.clearDragPreview();
+    this.setTrayDragVisible(false);
+  }
+
+  private onContentDrop(event: DragEvent): void {
+    if (event.defaultPrevented) return;
+    if (this.readExternalDropPaths(event).length === 0) return;
+    event.preventDefault();
+    this.endDragVisuals();
   }
 
   /** 点击视图外部收起搜索结果，但保留输入内容，再次聚焦可重新展开。 */
@@ -1371,24 +1417,32 @@ export class KmbFocusView extends ItemView {
       });
     }
     button.addEventListener("dragover", (event) => {
-      if (!this.hasNodeDrag(event)) return;
-      const dragged = this.readDraggedNode(event);
-      if (!dragged) return;
-      const reorder = this.resolveReorderIntent(event, dragged, path, button, kind);
-      if (reorder) {
+      if (this.hasNodeDrag(event)) {
+        const dragged = this.readDraggedNode(event);
+        if (!dragged) return;
+        const reorder = this.resolveReorderIntent(event, dragged, path, button, kind);
+        if (reorder) {
+          event.preventDefault();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+          this.showInsertionPreview(button, reorder.before, reorder.orientation);
+          return;
+        }
+        if (!this.canAcceptParentDrop(dragged, path)) {
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+          this.clearDropTargets();
+          this.clearDragPreview();
+          return;
+        }
         event.preventDefault();
         if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
-        this.showInsertionPreview(button, reorder.before, reorder.orientation);
+        this.showParentDropPreview(event, button, path);
         return;
       }
-      if (!this.canAcceptParentDrop(dragged, path)) {
-        if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
-        this.clearDropTargets();
-        this.clearDragPreview();
-        return;
-      }
+      const external = this.readExternalDropPaths(event);
+      if (external.length === 0) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+      this.setTrayDragVisible(true);
       this.showParentDropPreview(event, button, path);
     });
     button.addEventListener("dragleave", (event) => {
@@ -1398,26 +1452,33 @@ export class KmbFocusView extends ItemView {
       this.clearDragPreview();
     });
     button.addEventListener("drop", (event) => {
-      if (!this.hasNodeDrag(event)) return;
-      const dragged = this.readDraggedNode(event);
-      if (!dragged) return;
-      const reorder = this.resolveReorderIntent(event, dragged, path, button, kind);
-      if (reorder) {
+      if (this.hasNodeDrag(event)) {
+        const dragged = this.readDraggedNode(event);
+        if (!dragged) return;
+        const reorder = this.resolveReorderIntent(event, dragged, path, button, kind);
+        if (reorder) {
+          event.preventDefault();
+          this.endDragVisuals();
+          void this.plugin.reorderSiblings(reorder.parentPath, reorder.orderedPaths);
+          return;
+        }
+        if (!this.canAcceptParentDrop(dragged, path)) {
+          this.clearDropTargets();
+          this.clearDragPreview();
+          return;
+        }
         event.preventDefault();
         this.endDragVisuals();
-        void this.plugin.reorderSiblings(reorder.parentPath, reorder.orderedPaths);
+        void this.plugin.moveNodeToParent(dragged, path).then((ok) => {
+          if (ok) this.revealSelected(dragged);
+        });
         return;
       }
-      if (!this.canAcceptParentDrop(dragged, path)) {
-        this.clearDropTargets();
-        this.clearDragPreview();
-        return;
-      }
+      const external = this.readExternalDropPaths(event);
+      if (external.length === 0) return;
       event.preventDefault();
       this.endDragVisuals();
-      void this.plugin.moveNodeToParent(dragged, path).then((ok) => {
-        if (ok) this.revealSelected(dragged);
-      });
+      void this.plugin.importExternalNotes(external, path);
     });
     return button;
   }
@@ -1521,6 +1582,30 @@ export class KmbFocusView extends ItemView {
       }
     });
     menu.showAtMouseEvent(event);
+  }
+
+  /** 读取 Obsidian 文件列表拖拽的外部 Markdown 笔记（知识区内与非 Markdown 均忽略）。 */
+  private readExternalDropPaths(event: DragEvent): string[] {
+    if (this.draggingNodePath || this.draggingUnclassifiedPath) return [];
+    const manager = (this.app as unknown as { dragManager?: ObsidianDragManagerLike })
+      .dragManager;
+    if (!manager) return [];
+    let payload: unknown = null;
+    try {
+      payload = manager.getDraggable?.(event) ?? manager.draggable ?? null;
+    } catch {
+      payload = manager.draggable ?? null;
+    }
+    if (!payload || typeof payload !== "object") return [];
+    const record = payload as ExternalFileDragPayload;
+    if (record.type !== "file" && record.type !== "files") return [];
+    const items = Array.isArray(record.files)
+      ? record.files
+      : record.file !== undefined
+        ? [record.file]
+        : [];
+    const paths = items.flatMap((item) => (item instanceof TFile ? [item.path] : []));
+    return filterExternalMarkdownPaths(paths, this.plugin.getKnowledgeFolder());
   }
 
   private hasNodeDrag(event: DragEvent): boolean {
@@ -1899,16 +1984,23 @@ export class KmbFocusView extends ItemView {
     tray.append(header);
 
     tray.addEventListener("dragover", (event) => {
-      if (!this.hasGraphNodeDrag(event)) return;
-      const dragged = this.readDraggedGraphNode(event);
-      if (!dragged) return;
-      const plan = planNodeDetach(this.plugin.graph, dragged);
-      if (plan.kind !== "plan") {
-        this.clearDropTargets();
-        this.clearDragPreview();
-        if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+      if (this.hasGraphNodeDrag(event)) {
+        const dragged = this.readDraggedGraphNode(event);
+        if (!dragged) return;
+        const plan = planNodeDetach(this.plugin.graph, dragged);
+        if (plan.kind !== "plan") {
+          this.clearDropTargets();
+          this.clearDragPreview();
+          if (event.dataTransfer) event.dataTransfer.dropEffect = "none";
+          return;
+        }
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+        this.showTrayDropPreview();
         return;
       }
+      const external = this.readExternalDropPaths(event);
+      if (external.length === 0) return;
       event.preventDefault();
       if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
       this.showTrayDropPreview();
@@ -1920,17 +2012,24 @@ export class KmbFocusView extends ItemView {
       this.clearDragPreview();
     });
     tray.addEventListener("drop", (event) => {
-      if (!this.hasGraphNodeDrag(event)) return;
-      const dragged = this.readDraggedGraphNode(event);
-      if (!dragged || planNodeDetach(this.plugin.graph, dragged).kind !== "plan") {
+      if (this.hasGraphNodeDrag(event)) {
+        const dragged = this.readDraggedGraphNode(event);
+        if (!dragged || planNodeDetach(this.plugin.graph, dragged).kind !== "plan") {
+          this.endDragVisuals();
+          return;
+        }
+        event.preventDefault();
         this.endDragVisuals();
+        void this.plugin.detachNodeToTray(dragged).then((ok) => {
+          if (ok) this.revealSelected(dragged);
+        });
         return;
       }
+      const external = this.readExternalDropPaths(event);
+      if (external.length === 0) return;
       event.preventDefault();
       this.endDragVisuals();
-      void this.plugin.detachNodeToTray(dragged).then((ok) => {
-        if (ok) this.revealSelected(dragged);
-      });
+      void this.plugin.importExternalNotes(external, null);
     });
 
     if (!this.trayCollapsed) {
