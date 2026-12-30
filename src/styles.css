@@ -1183,6 +1183,9 @@ body.theme-dark .kmb-zone-label {
 }
 
 .kmb-drag-ghost {
+  position: fixed;
+  top: 0;
+  left: -10000px;
   display: flex;
   flex-direction: column;
   gap: 2px;

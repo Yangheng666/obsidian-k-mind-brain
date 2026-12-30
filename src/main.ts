@@ -151,7 +151,6 @@ export default class KMindBrainPlugin extends Plugin {
       return null;
     }
     await leaf.setViewState({ type: KMB_VIEW_TYPE, active: true });
-    this.app.workspace.revealLeaf(leaf);
     return leaf.view instanceof KmbFocusView ? leaf.view : null;
   }
 

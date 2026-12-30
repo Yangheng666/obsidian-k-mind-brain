@@ -2171,9 +2171,6 @@ export class KmbFocusView extends ItemView {
   private buildDragGhost(rootPath: string, subtree: Set<string>): HTMLElement {
     const graph = this.plugin.graph;
     const ghost = createDiv("kmb-drag-ghost");
-    ghost.style.position = "fixed";
-    ghost.style.left = "-10000px";
-    ghost.style.top = "0";
     ghost.append(
       createDiv("kmb-drag-ghost-root", graph.get(rootPath)?.title ?? rootPath)
     );
