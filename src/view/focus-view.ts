@@ -1,4 +1,4 @@
-import { ItemView, Menu, TFile, TFolder, type WorkspaceLeaf } from "obsidian";
+import { ItemView, Menu, TFile, TFolder, setIcon, type WorkspaceLeaf } from "obsidian";
 
 import { KMB_ICON, KMB_VIEW_TYPE } from "../constants";
 import { hexToRgba, textColorForBackground } from "../core/color";
@@ -639,35 +639,42 @@ export class KmbFocusView extends ItemView {
   }
 
   private updateZoomControls(): void {
-    if (this.zoomLabelEl) this.zoomLabelEl.textContent = `${Math.round(this.zoom * 100)}%`;
+    if (this.zoomLabelEl) {
+      this.zoomLabelEl.textContent = `缩放 ${Math.round(this.zoom * 100)}%`;
+    }
     if (this.zoomOutBtn) this.zoomOutBtn.disabled = this.zoom <= ZOOM_MIN + 0.001;
     if (this.zoomInBtn) this.zoomInBtn.disabled = this.zoom >= ZOOM_MAX - 0.001;
   }
 
   private buildTopBar(graph: KnowledgeGraph, model: FocusModel): HTMLElement {
     const top = createDiv("kmb-top");
-    const topRow = createDiv("kmb-top-row");
-    topRow.append(this.buildBreadcrumb(model));
+    const left = createDiv("kmb-top-left");
+    left.append(this.buildBreadcrumb(model));
+    const searchRow = createDiv("kmb-search-row");
+    searchRow.append(this.buildSearch(), this.buildAddButton());
+    left.append(searchRow);
+
+    const rail = createDiv("kmb-side-rail");
     const centerNav = this.buildCenterNav();
-    if (centerNav) topRow.append(centerNav);
-    topRow.append(this.buildModeSwitch());
-    if (this.mode === "global") topRow.append(this.buildLevelSwitch());
-    topRow.append(this.buildZoomControls());
-    topRow.append(this.buildAddButton());
+    if (centerNav) rail.append(centerNav);
+    rail.append(this.buildModeSwitch());
 
     if (graph.issues.length > 0) {
-      const issuesButton = createButton("kmb-issues-btn", `问题 ${graph.issues.length}`);
-      issuesButton.title = "查看结构问题";
+      const issuesButton = createButton("kmb-rail-btn kmb-issues-btn", "");
+      issuesButton.title = `查看结构问题（${graph.issues.length}）`;
+      issuesButton.setAttribute("aria-label", `查看结构问题（${graph.issues.length}）`);
+      setIcon(issuesButton, "alert-triangle");
+      issuesButton.append(createDiv("kmb-rail-badge", String(graph.issues.length)));
       const issuesPanel = this.buildIssuesPanel(graph.issues);
       issuesPanel.hidden = true;
       issuesButton.addEventListener("click", () => {
         issuesPanel.hidden = !issuesPanel.hidden;
       });
-      topRow.append(issuesButton);
-      top.append(topRow, this.buildSearch(), issuesPanel);
-    } else {
-      top.append(topRow, this.buildSearch());
+      rail.append(issuesButton);
+      left.append(issuesPanel);
     }
+    rail.append(this.buildMoreControls());
+    top.append(left, rail);
     return top;
   }
 
@@ -866,18 +873,30 @@ export class KmbFocusView extends ItemView {
   }
 
   private buildModeSwitch(): HTMLElement {
-    const group = createDiv("kmb-mode-switch");
-    const options: { mode: ViewMode; label: string; title: string }[] = [
-      { mode: "focus", label: "聚焦", title: "父 / 子 / 兄弟 / Obsidian 链接四区" },
-      { mode: "global", label: "全局", title: "以当前中心为根的左右展开树" },
+    const group = createDiv("kmb-rail-group kmb-mode-switch");
+    const options: { mode: ViewMode; label: string; icon: string; title: string }[] = [
+      {
+        mode: "focus",
+        label: "聚焦",
+        icon: "target",
+        title: "聚焦视图：父 / 子 / 兄弟 / Obsidian 链接四区",
+      },
+      {
+        mode: "global",
+        label: "全局",
+        icon: "network",
+        title: "全局视图：以当前中心为根的左右展开树",
+      },
     ];
     for (const option of options) {
       const button = createButton(
-        `kmb-segment-btn${this.mode === option.mode ? " is-active" : ""}`,
-        option.label
+        `kmb-rail-btn${this.mode === option.mode ? " is-active" : ""}`,
+        ""
       );
       button.title = option.title;
+      button.setAttribute("aria-label", option.label);
       button.setAttribute("aria-pressed", String(this.mode === option.mode));
+      setIcon(button, option.icon);
       button.addEventListener("click", () => {
         if (this.mode === option.mode) return;
         this.mode = option.mode;
@@ -889,7 +908,8 @@ export class KmbFocusView extends ItemView {
   }
 
   private buildLevelSwitch(): HTMLElement {
-    const group = createDiv("kmb-level-switch");
+    const group = createDiv("kmb-more-section kmb-level-switch");
+    group.append(createDiv("kmb-more-title", "层级"));
     const options: { level: GlobalLevel; label: string; title: string }[] = [
       { level: 2, label: "2 层", title: "显示中心 + 向下 2 层" },
       { level: 3, label: "3 层", title: "显示中心 + 向下 3 层" },
@@ -897,7 +917,7 @@ export class KmbFocusView extends ItemView {
     ];
     for (const option of options) {
       const button = createButton(
-        `kmb-segment-btn${this.level === option.level ? " is-active" : ""}`,
+        `kmb-more-item${this.level === option.level ? " is-active" : ""}`,
         option.label
       );
       button.title = option.title;
@@ -913,25 +933,58 @@ export class KmbFocusView extends ItemView {
   }
 
   private buildZoomControls(): HTMLElement {
-    const group = createDiv("kmb-zoom-controls");
-    const out = createButton("kmb-tool-btn", "−");
-    out.title = "缩小";
-    out.setAttribute("aria-label", "缩小");
-    out.addEventListener("click", () => this.changeZoom(-ZOOM_STEP));
-    const label = createDiv("kmb-zoom-label", `${Math.round(this.zoom * 100)}%`);
-    const zoomIn = createButton("kmb-tool-btn", "+");
+    const group = createDiv("kmb-more-section kmb-zoom-controls");
+    const label = createDiv("kmb-more-title", `缩放 ${Math.round(this.zoom * 100)}%`);
+    const zoomIn = createButton("kmb-more-item", "＋ 放大");
     zoomIn.title = "放大";
     zoomIn.setAttribute("aria-label", "放大");
     zoomIn.addEventListener("click", () => this.changeZoom(ZOOM_STEP));
-    group.append(out, label, zoomIn);
+    const out = createButton("kmb-more-item", "－ 缩小");
+    out.title = "缩小";
+    out.setAttribute("aria-label", "缩小");
+    out.addEventListener("click", () => this.changeZoom(-ZOOM_STEP));
+    group.append(label, zoomIn, out);
     this.zoomOutBtn = out;
     this.zoomLabelEl = label;
     this.zoomInBtn = zoomIn;
     return group;
   }
 
+  /** 右侧「…」按钮：鼠标移入 / 键盘聚焦时展开缩放与层级。 */
+  private buildMoreControls(): HTMLElement {
+    const wrap = createDiv("kmb-more");
+    const trigger = createButton("kmb-rail-btn kmb-more-btn", "");
+    trigger.title = "缩放与层级";
+    trigger.setAttribute("aria-label", "缩放与层级");
+    trigger.setAttribute("aria-haspopup", "true");
+    trigger.setAttribute("aria-expanded", "false");
+    setIcon(trigger, "more-horizontal");
+
+    const panel = createDiv("kmb-more-panel");
+    panel.append(this.buildZoomControls());
+    if (this.mode === "global") panel.append(this.buildLevelSwitch());
+    wrap.append(trigger, panel);
+
+    const setExpanded = (expanded: boolean): void => {
+      trigger.setAttribute("aria-expanded", String(expanded));
+    };
+    wrap.addEventListener("mouseenter", () => setExpanded(true));
+    wrap.addEventListener("mouseleave", () => setExpanded(false));
+    wrap.addEventListener("focusin", () => setExpanded(true));
+    wrap.addEventListener("focusout", (event) => {
+      const next = event.relatedTarget;
+      if (!(next instanceof Node) || !wrap.contains(next)) setExpanded(false);
+    });
+    wrap.addEventListener("keydown", (event) => {
+      if (event.key !== "Escape") return;
+      const active = this.contentEl.ownerDocument.activeElement;
+      if (active instanceof HTMLElement && wrap.contains(active)) active.blur();
+    });
+    return wrap;
+  }
+
   private buildAddButton(): HTMLElement {
-    const button = createButton("kmb-tool-btn kmb-add-btn", "＋");
+    const button = createButton("kmb-add-pill", "＋ 新建 / 关联");
     button.title = "新建 / 关联（F1）";
     button.setAttribute("aria-label", "新建 / 关联");
     button.addEventListener("click", () => {
@@ -947,18 +1000,20 @@ export class KmbFocusView extends ItemView {
     const canGoBack = this.subViewStack.length > 0;
     const atRoot = center === root;
     if (!canGoBack && atRoot) return null;
-    const group = createDiv("kmb-center-nav");
+    const group = createDiv("kmb-rail-group kmb-center-nav");
     if (canGoBack) {
-      const back = createButton("kmb-tool-btn kmb-nav-btn", "返回");
+      const back = createButton("kmb-rail-btn kmb-nav-btn kmb-rail-primary", "");
       back.title = "返回进入前的主视图";
       back.setAttribute("aria-label", "返回进入前的主视图");
+      setIcon(back, "arrow-left");
       back.addEventListener("click", () => void this.returnFromSubView());
       group.append(back);
     }
     if (!atRoot) {
-      const rootButton = createButton("kmb-tool-btn kmb-nav-btn", "回到根");
+      const rootButton = createButton("kmb-rail-btn kmb-nav-btn", "");
       rootButton.title = "以根笔记为中心";
       rootButton.setAttribute("aria-label", "以根笔记为中心");
+      setIcon(rootButton, "house");
       rootButton.addEventListener("click", () => void this.goToRootView());
       group.append(rootButton);
     }
@@ -1079,15 +1134,24 @@ export class KmbFocusView extends ItemView {
     const widestLink = linkItems.reduce((max, item) => Math.max(max, nodeWidth(item.path, false, 18)), 0);
     const widestChild = model.children.reduce((max, path) => Math.max(max, nodeWidth(path)), 0);
     const childColumns = Math.min(2, model.children.length);
+    // 与 styles.css 中聚焦画布的列表间距 / 网格列间距 / 左右内边距保持一致。
+    const childGap = 4;
+    const gridGapX = 8;
+    const mapPaddingX = 8;
+    const childrenMinWidth = 300;
     const childrenListWidth =
       model.children.length > 0
-        ? Math.max(320, widestChild * childColumns + (childColumns - 1) * 6)
+        ? Math.max(childrenMinWidth, widestChild * childColumns + (childColumns - 1) * childGap)
         : 0;
     const canvasWidth = Math.ceil(
       Math.max(
         760,
-        2 * Math.max(widestSibling, widestLink) + Math.max(centerWidth, parentWidth) + 2 * 10 + 20 + 4,
-        childrenListWidth + 20 + 4
+        2 * Math.max(widestSibling, widestLink) +
+          Math.max(centerWidth, parentWidth) +
+          2 * gridGapX +
+          2 * mapPaddingX +
+          4,
+        childrenListWidth + 2 * mapPaddingX + 4
       )
     );
     const mapEl = createDiv("kmb-focus-map kmb-canvas");

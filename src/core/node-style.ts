@@ -15,8 +15,8 @@ export interface NodeSize {
 /** 与 styles.css 中的节点字体 / 内边距保持一致（改动时两边一起改）。 */
 export function nodeMetrics(isRoot: boolean): NodeMetrics {
   return isRoot
-    ? { fontSize: 17, fontWeight: 700, paddingX: 16, paddingY: 9, lineHeight: 1.35, borderWidth: 1 }
-    : { fontSize: 14, fontWeight: 600, paddingX: 12, paddingY: 6, lineHeight: 1.35, borderWidth: 1 };
+    ? { fontSize: 17, fontWeight: 700, paddingX: 10, paddingY: 6, lineHeight: 1.35, borderWidth: 0 }
+    : { fontSize: 14, fontWeight: 600, paddingX: 7, paddingY: 4, lineHeight: 1.35, borderWidth: 0 };
 }
 
 /** 纯逻辑环境（测试 / 无 canvas）下的保守文字宽度估算。 */
@@ -41,7 +41,7 @@ export function estimateTextWidth(text: string, fontSize: number): number {
 export function nodeSizeFromTextWidth(textWidth: number, isRoot: boolean): NodeSize {
   const metrics = nodeMetrics(isRoot);
   return {
-    width: Math.ceil(textWidth) + metrics.paddingX * 2 + metrics.borderWidth * 2 + 4,
+    width: Math.ceil(textWidth) + metrics.paddingX * 2 + metrics.borderWidth * 2 + 2,
     height: Math.ceil(
       metrics.fontSize * metrics.lineHeight + metrics.paddingY * 2 + metrics.borderWidth * 2
     ),

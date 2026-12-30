@@ -11,10 +11,10 @@ export const GLOBAL_NODE_HEIGHT = 30;
 /** 「全部」层的安全可见节点阈值；超过时视图降级到 3 层 / 2 层并提示。 */
 export const GLOBAL_ALL_SAFE_LIMIT = 1500;
 
-const H_GAP = 62;
-const V_GAP = 16;
-const PADDING_X = 48;
-const PADDING_Y = 40;
+const H_GAP = 36;
+const V_GAP = 8;
+const PADDING_X = 32;
+const PADDING_Y = 28;
 
 export type GlobalSide = "left" | "right" | "center";
 
