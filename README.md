@@ -1,5 +1,9 @@
 # K-Mind-Brain
 
+## English overview
+
+K-Mind-Brain is an Obsidian desktop plugin that renders a single-parent knowledge area as cBrain-style **focus** and **global** views. Note relationships are stored in the native `kmb_parent` frontmatter property, while editing, backlinks, search, and file operations remain in Obsidian. It supports drag-and-drop reparenting, unclassified notes, multi-tab and split-pane opening, external note import, a compact floating toolbar, and inline `F1` node creation with `F2` renaming. See the Chinese documentation below for full usage details. Install by copying `manifest.json`, `main.js`, and `styles.css` into `<Vault>/.obsidian/plugins/k-mind-brain/` and enabling K-Mind-Brain in Obsidian's Community plugins settings (`isDesktopOnly: true`, Obsidian 1.6.6+).
+
 Obsidian 桌面端插件：在右侧栏中提供 cBrain 式的**聚焦视图**与**全局视图**，把笔记的父子结构画成可以拖动、展开、折叠的导图；编辑器、出链 / 入链、搜索与文件操作仍由 Obsidian 原生承担。
 
 - **节点 = 笔记**：只管理一个「个人知识区」文件夹（递归包含子文件夹）内的 Markdown 笔记。
