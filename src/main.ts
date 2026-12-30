@@ -124,7 +124,6 @@ export default class KMindBrainPlugin extends Plugin {
       window.clearTimeout(this.rebuildTimer);
       this.rebuildTimer = null;
     }
-    this.app.workspace.detachLeavesOfType(KMB_VIEW_TYPE);
   }
 
   // ── 设置与路径 ────────────────────────────────────────────────────────────
