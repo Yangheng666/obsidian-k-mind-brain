@@ -61,7 +61,7 @@ export class KmbSettingTab extends PluginSettingTab {
 
     containerEl.createEl("h2", { text: "K-Mind-Brain" });
     containerEl.createEl("p", {
-      text: "管理知识区、单父结构与新建 / 关联笔记。只索引知识区内的 Markdown 笔记。",
+      text: "管理知识区、单父结构与节点新建 / 关联。只索引知识区内的 Markdown 笔记。",
     });
 
     let rootText: TextComponent | null = null;

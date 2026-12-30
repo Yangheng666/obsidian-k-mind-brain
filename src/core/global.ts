@@ -59,7 +59,7 @@ export interface GlobalLayoutOptions {
   maxDepth: number;
   collapsed?: ReadonlySet<string>;
   /** 按节点标题和深度测量宽高；未提供时使用 node-style 的默认估算。 */
-  measureNodeSize?: (title: string, depth: number) => NodeSize;
+  measureNodeSize?: (title: string, depth: number, path: string) => NodeSize;
 }
 
 interface DraftNode {
@@ -114,7 +114,7 @@ function buildDraftTree(
   centerPath: string,
   maxDepth: number,
   collapsedSet: ReadonlySet<string>,
-  measureNodeSize?: (title: string, depth: number) => NodeSize
+  measureNodeSize?: (title: string, depth: number, path: string) => NodeSize
 ): DraftNode {
   const ancestors = new Set<string>([centerPath]);
 
@@ -126,7 +126,8 @@ function buildDraftTree(
   ): DraftNode => {
     const hasChildren = safeChildren.length > 0;
     const title = graph.get(path)?.title ?? path;
-    const measured = measureNodeSize?.(title, depth) ?? nodeSizeForTitle(title, depth === 0);
+    const measured =
+      measureNodeSize?.(title, depth, path) ?? nodeSizeForTitle(title, depth === 0);
     const nodeWidth = Math.max(1, Math.ceil(measured.width));
     const nodeHeight = Math.max(1, Math.ceil(measured.height));
     return {

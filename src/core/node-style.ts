@@ -12,6 +12,9 @@ export interface NodeSize {
   height: number;
 }
 
+/** 节点内联输入框的内容宽度（与 styles.css 的 .kmb-node-input 保持一致）。 */
+export const NODE_INLINE_INPUT_WIDTH = 108;
+
 /** 与 styles.css 中的节点字体 / 内边距保持一致（改动时两边一起改）。 */
 export function nodeMetrics(isRoot: boolean): NodeMetrics {
   return isRoot
@@ -46,6 +49,14 @@ export function nodeSizeFromTextWidth(textWidth: number, isRoot: boolean): NodeS
       metrics.fontSize * metrics.lineHeight + metrics.paddingY * 2 + metrics.borderWidth * 2
     ),
   };
+}
+
+/** 节点进入内联命名时的最小外框宽度：输入框宽度 + 左右内边距 + 2px 余量。 */
+export function inlineNodeWidth(isRoot: boolean): number {
+  const metrics = nodeMetrics(isRoot);
+  return (
+    NODE_INLINE_INPUT_WIDTH + metrics.paddingX * 2 + metrics.borderWidth * 2 + 2
+  );
 }
 
 /** 没有自定义测量函数时的默认节点尺寸。 */

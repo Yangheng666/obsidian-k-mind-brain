@@ -44,17 +44,12 @@ import {
 import {
   planNodeDetach,
   planParentChange,
-  planRelationAction,
-  type RelationAction,
-  type RelationExecutionResult,
-  type RelationPlanContext,
   type RelationStep,
 } from "./core/relation";
 import { KmbSettingTab } from "./settings-tab";
 import { effectiveRootPath, normalizeKmbData } from "./settings";
 import type { KmbData, KmbSettings } from "./types";
 import { KmbFocusView } from "./view/focus-view";
-import { KmbRelationModal } from "./view/relation-modal";
 import { confirmDialog } from "./view/confirm-modal";
 import { openNodeColorPopover, type PopoverAnchor } from "./view/color-popover";
 
@@ -71,6 +66,7 @@ interface ParentWriteSnapshot {
 
 interface ObsidianCommandLike {
   callback?: (...args: unknown[]) => unknown;
+  checkCallback?: (checking: boolean) => boolean | void;
 }
 
 interface ObsidianCommandsRegistry {
@@ -89,6 +85,7 @@ export default class KMindBrainPlugin extends Plugin {
 
   private rebuildTimer: number | null = null;
   private restoreHelpCallback: (() => void) | null = null;
+  private restoreF2Callback: (() => void) | null = null;
   private graphReady = false;
 
   override async onload(): Promise<void> {
@@ -121,6 +118,8 @@ export default class KMindBrainPlugin extends Plugin {
   override onunload(): void {
     this.restoreHelpCallback?.();
     this.restoreHelpCallback = null;
+    this.restoreF2Callback?.();
+    this.restoreF2Callback = null;
     if (this.rebuildTimer !== null) {
       window.clearTimeout(this.rebuildTimer);
       this.rebuildTimer = null;
@@ -709,12 +708,12 @@ export default class KMindBrainPlugin extends Plugin {
     }
   }
 
-  // ── F04 标题输入 + 新建 / 关联 ──────────────────────────────────────────
+  // ── 新建节点 / 节点内命名 / 关联（F1 / F2）────────────────────────────────
 
   /**
    * Obsidian 默认用 F1 触发 app:open-help。窗口捕获 listener 虽然能收到 F1，
    * 但帮助命令会在它之前执行并打开帮助窗口；这里仅把“视图可见且无模态框时”的
-   * 帮助命令转发到 F04 浮层，其余情况保持原帮助行为。卸载时恢复原回调。
+   * 帮助命令转发为节点内联新建，其余情况保持原帮助行为。卸载时恢复原回调。
    */
   private installF1HelpGuard(): void {
     const registry = (this.app as unknown as { commands?: ObsidianCommandsRegistry }).commands;
@@ -723,9 +722,10 @@ export default class KMindBrainPlugin extends Plugin {
     const original = command.callback;
     const wrapped = (...args: unknown[]): unknown => {
       if (!document.hasFocus()) return original.apply(command, args);
-      if (document.querySelector(".kmb-relation-modal")) return;
-      if (!document.querySelector(".modal-container") && this.getVisibleRelationView()) {
-        this.openRelationModal();
+      if (document.querySelector(".modal-container")) return original.apply(command, args);
+      const view = this.getVisibleRelationView();
+      if (view) {
+        view.beginInlineCreateFromF1();
         return;
       }
       return original.apply(command, args);
@@ -734,6 +734,32 @@ export default class KMindBrainPlugin extends Plugin {
     this.restoreHelpCallback = () => {
       if (command.callback === wrapped) command.callback = original;
     };
+
+    const editCommand = registry?.commands?.["workspace:edit-file-title"];
+    if (editCommand && typeof editCommand.checkCallback === "function") {
+      const originalCheck = editCommand.checkCallback;
+      const wrappedCheck = (checking: boolean): boolean | void => {
+        if (document.hasFocus() && !document.querySelector(".modal-container")) {
+          const active = document.activeElement;
+          const view = this.getVisibleRelationView();
+          if (
+            view &&
+            active instanceof HTMLElement &&
+            view.contentEl.contains(active)
+          ) {
+            if (!checking) view.beginInlineRenameFromF2();
+            return true;
+          }
+        }
+        return originalCheck(checking);
+      };
+      editCommand.checkCallback = wrappedCheck;
+      this.restoreF2Callback = () => {
+        if (editCommand.checkCallback === wrappedCheck) {
+          editCommand.checkCallback = originalCheck;
+        }
+      };
+    }
   }
 
   private getVisibleRelationView(): KmbFocusView | null {
@@ -741,19 +767,6 @@ export default class KMindBrainPlugin extends Plugin {
       if (leaf.view instanceof KmbFocusView && leaf.view.isVisible()) return leaf.view;
     }
     return null;
-  }
-
-  openRelationModal(): void {
-    const centerPath = this.getCenterPath();
-    if (!centerPath || !this.graph.has(centerPath)) {
-      new Notice("K-Mind-Brain：还没有可用的中心节点");
-      return;
-    }
-    const modal = new KmbRelationModal(this.app, this, centerPath);
-    this.register(() => {
-      if (modal.containerEl.isConnected) modal.close();
-    });
-    modal.open();
   }
 
   openNodeColorPicker(path: string, anchor?: PopoverAnchor): void {
@@ -880,43 +893,52 @@ export default class KMindBrainPlugin extends Plugin {
     }
   }
 
-  async executeRelationAction(
-    centerPath: string,
-    action: RelationAction,
-    input: string,
-    existingPath: string | null
-  ): Promise<RelationExecutionResult> {
-    if (!this.graph.has(centerPath)) {
-      return { ok: false, close: false, message: "当前中心不在知识区内" };
+  /** F1 内联新建：立即在指定父节点下创建一个「未命名」子节点，不打开中央编辑器。 */
+  async createInlineChild(
+    parentPath: string
+  ): Promise<{ ok: boolean; path?: string; message?: string }> {
+    if (!this.graph.has(parentPath)) {
+      return { ok: false, message: "父节点已不在知识区" };
     }
-    const context: RelationPlanContext = {
-      newNotePath: (title) => this.newNotePathForTitle(title),
-    };
-    const plan = planRelationAction(
-      this.graph,
-      centerPath,
-      action,
-      input,
-      existingPath,
-      context
-    );
-    if (plan.kind === "reject") {
-      return { ok: false, close: false, message: plan.message };
-    }
-    if (plan.kind === "noop") {
-      if (plan.selectedPath) this.selectPath(plan.selectedPath);
-      return { ok: true, close: true, message: plan.message };
-    }
+    const path = this.newNotePathForTitle("未命名");
+    const applied = await this.applyRelationSteps([{ kind: "create", path, parentPath }]);
+    if (!applied.ok) return { ok: false, message: applied.message ?? "新建失败" };
+    return { ok: true, path };
+  }
 
-    const applied = await this.applyRelationSteps(plan.steps);
-    if (!applied.ok) {
-      return { ok: false, close: false, message: applied.message ?? "写入失败" };
+  /** 节点内联重命名：保留所在文件夹，重名时自动编号；失败时原文件保持不变。 */
+  async renameInlineNode(
+    path: string,
+    title: string
+  ): Promise<{ ok: boolean; path?: string; message?: string }> {
+    const file = this.app.vault.getAbstractFileByPath(path);
+    if (!(file instanceof TFile)) return { ok: false, message: "找不到要重命名的笔记" };
+    const safe = sanitizeNoteTitle(title);
+    if (file.basename === safe) return { ok: true, path };
+    const folder = dirname(path);
+    const base = folder.length > 0 ? `${folder}/${safe}` : safe;
+    const taken = this.app.vault
+      .getAllLoadedFiles()
+      .map((item) => item.path)
+      .filter((itemPath) => itemPath !== path);
+    const targetPath = uniqueNotePath(base, caseInsensitivePathExists(taken));
+    try {
+      await this.app.fileManager.renameFile(file, targetPath);
+    } catch (error) {
+      return { ok: false, message: this.errorMessage(error) };
     }
-    this.selectPath(plan.selectedPath);
-    if (plan.openPath && this.app.vault.getAbstractFileByPath(plan.openPath) instanceof TFile) {
-      await this.openNode(plan.openPath);
+    await this.waitForGraphPath(targetPath);
+    return { ok: true, path: targetPath };
+  }
+
+  private async waitForGraphPath(path: string): Promise<void> {
+    const deadline = Date.now() + 2500;
+    while (Date.now() < deadline) {
+      if (this.graph.has(path)) return;
+      await new Promise((resolve) => setTimeout(resolve, 30));
     }
-    return { ok: true, close: true, message: plan.message };
+    // rename 事件未及时刷新时兜底；路径本身已由 Obsidian 原生重命名完成。
+    this.rebuildGraph();
   }
 
   private async applyRelationSteps(steps: RelationStep[]): Promise<{ ok: boolean; message?: string }> {

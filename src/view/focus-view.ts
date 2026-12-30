@@ -1,4 +1,12 @@
-import { ItemView, Menu, TFile, TFolder, setIcon, type WorkspaceLeaf } from "obsidian";
+import {
+  ItemView,
+  Menu,
+  Notice,
+  TFile,
+  TFolder,
+  setIcon,
+  type WorkspaceLeaf,
+} from "obsidian";
 
 import { KMB_ICON, KMB_VIEW_TYPE } from "../constants";
 import { hexToRgba, textColorForBackground } from "../core/color";
@@ -13,10 +21,12 @@ import {
 import type { GraphIssue, KnowledgeGraph } from "../core/graph";
 import {
   estimateTextWidth,
+  inlineNodeWidth,
   nodeMetrics,
   nodeSizeFromTextWidth,
   type NodeSize,
 } from "../core/node-style";
+import { pickNodeInDirection, type NavDirection } from "../core/spatial-nav";
 import { isInFolder } from "../core/paths";
 import { planNodeDetach, planParentChange } from "../core/relation";
 import { planSiblingMove } from "../core/order";
@@ -89,6 +99,13 @@ interface ExternalFileDragPayload {
   files?: unknown;
 }
 
+interface InlineEditState {
+  path: string;
+  isNew: boolean;
+  value: string;
+  originalTitle: string;
+}
+
 interface ReorderDropIntent {
   parentPath: string;
   orderedPaths: string[];
@@ -126,6 +143,11 @@ export class KmbFocusView extends ItemView {
   private static readonly NODE_DRAG_TYPE = "application/x-kmb-node";
   private readonly plugin: KMindBrainPlugin;
   private selectedPaths = new Set<string>();
+  private selectionAnchorPath: string | null = null;
+  private inlineEdit: InlineEditState | null = null;
+  private inlineCreateQueue: Promise<void> = Promise.resolve();
+  private suppressInlineBlur = false;
+  private globalEffectiveMaxDepth = Number.POSITIVE_INFINITY;
   private draggingUnclassifiedPath: string | null = null;
   private draggingNodePath: string | null = null;
   private draggingSubtreePaths = new Set<string>();
@@ -219,8 +241,6 @@ export class KmbFocusView extends ItemView {
       "pointerdown",
       (event) => this.onDocumentPointerDown(event as PointerEvent)
     );
-    // Obsidian 会在 window 捕获阶段拦下 F1（帮助）；窗口级捕获先于默认处理。
-    this.registerDomEvent(window, "keydown", (event) => this.onWindowKeydown(event as KeyboardEvent), true);
     if (typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => {
         if (!this.mapEl) return;
@@ -239,6 +259,7 @@ export class KmbFocusView extends ItemView {
     if (!target.closest(".kmb-node, .kmb-tray-item, button, input, .kmb-issues-panel")) {
       if (this.selectedPaths.size > 0) {
         this.selectedPaths.clear();
+        this.selectionAnchorPath = null;
         this.updateSelection();
       }
       this.contentEl.focus({ preventScroll: true });
@@ -288,12 +309,35 @@ export class KmbFocusView extends ItemView {
 
   /** 视图内按 / 聚焦顶部搜索（输入法 / 修饰键 / 模态框不抢键）。 */
   private onViewKeydown(event: KeyboardEvent): void {
-    if (event.key !== "/" || event.isComposing || event.keyCode === 229) return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-    if (event.defaultPrevented) return;
+    if (event.isComposing || event.keyCode === 229 || event.defaultPrevented) return;
     const target = event.target instanceof HTMLElement ? event.target : null;
-    if (target?.closest("input, textarea, [contenteditable='true']")) return;
+    if (target?.closest("input, textarea, [contenteditable='true'], select")) return;
     if (this.contentEl.ownerDocument.querySelector(".modal-container")) return;
+
+    const inOverlayControls = !!target?.closest(".kmb-top, .kmb-tray");
+    const plainKey = !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
+    if (!inOverlayControls && plainKey) {
+      const direction: NavDirection | null =
+        event.key === "ArrowUp"
+          ? "up"
+          : event.key === "ArrowDown"
+            ? "down"
+            : event.key === "ArrowLeft"
+              ? "left"
+              : event.key === "ArrowRight"
+                ? "right"
+                : null;
+      if (direction) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.moveSelectionByDirection(direction);
+        return;
+      }
+    }
+
+    if (event.key !== "/" || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) {
+      return;
+    }
     if (!this.searchInputEl) return;
     event.preventDefault();
     event.stopPropagation();
@@ -330,10 +374,265 @@ export class KmbFocusView extends ItemView {
 
   selectPath(path: string | null): void {
     this.selectedPaths = path && this.plugin.graph.has(path) ? new Set([path]) : new Set();
+    this.selectionAnchorPath = path && this.selectedPaths.has(path) ? path : null;
     this.updateSelection();
     if (!path) return;
     if (this.contentEl.querySelector(".kmb-node.is-selected")) return;
     this.revealSelected(path);
+  }
+
+  // ── 节点内联命名 / F1 连续新建 / F2 重命名 / 方向键选择 ───────────────
+
+  private currentSelectionAnchor(): string | null {
+    const path = this.selectionAnchorPath;
+    if (!path) return null;
+    if (!this.selectedPaths.has(path) || !this.plugin.graph.has(path)) return null;
+    return path;
+  }
+
+  private nodeElement(path: string): HTMLElement | null {
+    return (
+      Array.from(this.contentEl.querySelectorAll<HTMLElement>(".kmb-node")).find(
+        (el) => el.dataset.path === path
+      ) ?? null
+    );
+  }
+
+  /** 判断当前视图里能否在 path 下新建子节点；层级上限造成的“最外层”直接阻止。 */
+  private canAddChildFromCurrentView(
+    path: string
+  ): { ok: boolean; message?: string } {
+    const graph = this.plugin.graph;
+    const center = this.plugin.getCenterPath();
+    if (!graph.has(path)) return { ok: false, message: "父节点已不在知识区" };
+    if (!center || !graph.has(center)) {
+      return { ok: false, message: "还没有可用的当前中心节点" };
+    }
+    if (this.mode === "focus") {
+      const model = buildFocusModel(graph, center);
+      if (!model) return { ok: false, message: "当前中心节点不存在" };
+      if (path === center || path === model.parent) return { ok: true };
+      return {
+        ok: false,
+        message: "该节点在当前视图的最外层，先把它设为中心后再新建子节点",
+      };
+    }
+    const lineage = graph.getLineage(path);
+    const centerIndex = lineage.indexOf(center);
+    if (centerIndex < 0) {
+      return { ok: false, message: "该节点不是当前中心的子节点，先把它设为中心后再新建" };
+    }
+    const depth = lineage.length - 1 - centerIndex;
+    if (depth >= this.globalEffectiveMaxDepth) {
+      return {
+        ok: false,
+        message: "该节点在当前最外层，先把它设为中心（或提高层级）后再新建子节点",
+      };
+    }
+    return { ok: true };
+  }
+
+  /** F1：立即在选中节点（无选中则当前中心）下创建子节点，并在节点内等待命名。 */
+  beginInlineCreateFromF1(): void {
+    const anchor = this.currentSelectionAnchor() ?? this.plugin.getCenterPath();
+    if (!anchor || !this.plugin.graph.has(anchor)) {
+      new Notice("K-Mind-Brain：还没有可用的父节点", 3000);
+      return;
+    }
+    const gate = this.canAddChildFromCurrentView(anchor);
+    if (!gate.ok) {
+      new Notice(`K-Mind-Brain：${gate.message}`, 3400);
+      return;
+    }
+    this.inlineCreateQueue = this.inlineCreateQueue
+      .then(() => this.runInlineCreate(anchor))
+      .catch((error: unknown) => {
+        const message = error instanceof Error ? error.message : String(error);
+        new Notice(`K-Mind-Brain：新建节点失败（${message}）`, 4000);
+      });
+  }
+
+  private async runInlineCreate(anchorPath: string): Promise<void> {
+    let parentPath = anchorPath;
+    if (this.inlineEdit) {
+      const previous = this.inlineEdit;
+      const committed = await this.commitInlineEdit(false);
+      if (
+        !previous.isNew &&
+        committed &&
+        previous.path === anchorPath &&
+        this.plugin.graph.has(committed)
+      ) {
+        parentPath = committed;
+      }
+    }
+    if (!this.plugin.graph.has(parentPath)) {
+      new Notice("K-Mind-Brain：父节点已不在知识区", 3400);
+      return;
+    }
+    const gate = this.canAddChildFromCurrentView(parentPath);
+    if (!gate.ok) {
+      new Notice(`K-Mind-Brain：${gate.message}`, 3400);
+      return;
+    }
+    if (this.mode === "global") this.collapsedNodes.delete(parentPath);
+
+    const result = await this.plugin.createInlineChild(parentPath);
+    if (!result.ok || !result.path) {
+      new Notice(`K-Mind-Brain：${result.message ?? "新建节点失败"}`, 4000);
+      return;
+    }
+    if (this.mode === "focus") {
+      const center = this.plugin.getCenterPath();
+      const model = center ? buildFocusModel(this.plugin.graph, center) : null;
+      if (center && model) {
+        if (model.children.includes(result.path)) this.expandedZones.add(`${center}:children`);
+        else if (model.siblings.includes(result.path)) this.expandedZones.add(`${center}:siblings`);
+      }
+    }
+    this.inlineEdit = {
+      path: result.path,
+      isNew: true,
+      value: "",
+      originalTitle: this.plugin.graph.get(result.path)?.title ?? "未命名",
+    };
+    this.render();
+    this.focusInlineInput(false);
+  }
+
+  private beginInlineRenameSelected(): void {
+    if (this.inlineEdit) return;
+    const path = this.currentSelectionAnchor() ?? this.plugin.getCenterPath();
+    if (!path || !this.plugin.graph.has(path)) return;
+    const title = this.plugin.graph.get(path)?.title ?? path;
+    this.selectedPaths = new Set([path]);
+    this.selectionAnchorPath = path;
+    this.updateSelection();
+    this.inlineEdit = {
+      path,
+      isNew: false,
+      value: title,
+      originalTitle: title,
+    };
+    this.render();
+    this.focusInlineInput(true);
+  }
+
+  /** Obsidian 的 F2（workspace:edit-file-title）被转发到视图内时进入节点内联重命名。 */
+  beginInlineRenameFromF2(): void {
+    const active = this.contentEl.ownerDocument.activeElement;
+    if (!(active instanceof HTMLElement) || !this.contentEl.contains(active)) return;
+    if (
+      active.closest(
+        "input, textarea, [contenteditable='true'], select, .kmb-top, .kmb-tray"
+      )
+    ) {
+      return;
+    }
+    this.beginInlineRenameSelected();
+  }
+
+  private focusInlineInput(selectAll: boolean): void {
+    const request = (): void => {
+      if (!this.inlineEdit) return;
+      const input = this.contentEl.querySelector<HTMLInputElement>(".kmb-node-input");
+      if (!input) return;
+      input.focus({ preventScroll: true });
+      if (selectAll) input.select();
+      input
+        .closest<HTMLElement>(".kmb-node")
+        ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    };
+    window.requestAnimationFrame(() => window.requestAnimationFrame(request));
+  }
+
+  private async commitInlineEdit(restoreFocus: boolean): Promise<string | null> {
+    const edit = this.inlineEdit;
+    if (!edit) return null;
+    const wasSelected = this.selectedPaths.has(edit.path);
+    const wasAnchor = this.selectionAnchorPath === edit.path;
+    const otherSelected = new Set(
+      [...this.selectedPaths].filter((path) => path !== edit.path)
+    );
+    this.inlineEdit = null;
+    const value = edit.value.trim();
+    let finalPath = edit.path;
+    if (value.length > 0 && value !== edit.originalTitle) {
+      const result = await this.plugin.renameInlineNode(edit.path, value);
+      if (result.ok && result.path) {
+        finalPath = result.path;
+      } else if (result.message) {
+        new Notice(`K-Mind-Brain：${result.message}`, 4000);
+      }
+    }
+    if (!edit.isNew) {
+      // rename 期间插件刷新可能先按旧路径清理选择；只要用户没有另行改选，就把选择迁移到新路径。
+      const selectionUnchanged =
+        this.selectedPaths.size === otherSelected.size &&
+        [...this.selectedPaths].every((path) => otherSelected.has(path));
+      if (selectionUnchanged) {
+        if (wasSelected) this.selectedPaths.add(finalPath);
+        if (wasAnchor) this.selectionAnchorPath = finalPath;
+      }
+    }
+    this.render();
+    if (restoreFocus && !this.inlineEdit) this.contentEl.focus({ preventScroll: true });
+    return finalPath;
+  }
+
+  private cancelInlineEdit(): void {
+    if (!this.inlineEdit) return;
+    this.inlineEdit = null;
+    this.render();
+    this.contentEl.focus({ preventScroll: true });
+  }
+
+  private moveSelectionByDirection(direction: NavDirection): void {
+    const hadSelection = this.currentSelectionAnchor() !== null;
+    let anchorPath = this.currentSelectionAnchor();
+    let anchorEl = anchorPath ? this.nodeElement(anchorPath) : null;
+    if (!anchorEl) {
+      anchorPath = this.plugin.getCenterPath();
+      anchorEl = anchorPath ? this.nodeElement(anchorPath) : null;
+    }
+    if (!anchorEl) return;
+    const anchorRect = anchorEl.getBoundingClientRect();
+    if (anchorRect.width <= 0 || anchorRect.height <= 0) return;
+    const candidates = Array.from(this.contentEl.querySelectorAll<HTMLElement>(".kmb-node"))
+      .filter((el) => {
+        const path = el.dataset.path;
+        if (!path || el === anchorEl || !this.plugin.graph.has(path)) return false;
+        const rect = el.getBoundingClientRect();
+        return rect.width > 0 && rect.height > 0;
+      })
+      .map((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          path: el.dataset.path as string,
+          x: rect.left + rect.width / 2,
+          y: rect.top + rect.height / 2,
+        };
+      });
+    const next = pickNodeInDirection(
+      {
+        x: anchorRect.left + anchorRect.width / 2,
+        y: anchorRect.top + anchorRect.height / 2,
+      },
+      candidates,
+      direction
+    );
+    if (!next) {
+      if (!hadSelection && anchorPath) this.selectNodeForNavigation(anchorPath);
+      return;
+    }
+    this.selectNodeForNavigation(next.path);
+  }
+
+  private selectNodeForNavigation(path: string): void {
+    this.selectedPaths = new Set([path]);
+    this.selectionAnchorPath = path;
+    this.updateSelection();
+    this.nodeElement(path)?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
 
   isVisible(): boolean {
@@ -343,17 +642,6 @@ export class KmbFocusView extends ItemView {
       this.contentEl.clientWidth > 0 &&
       this.contentEl.clientHeight > 0
     );
-  }
-
-  private onWindowKeydown(event: KeyboardEvent): void {
-    if (event.key !== "F1" || event.isComposing || event.keyCode === 229) return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
-    if (event.defaultPrevented) return;
-    if (!this.isVisible()) return;
-    // 模态框（设置、确认、本插件的标题输入等）打开时不抢 F1。
-    if (this.contentEl.ownerDocument.querySelector(".modal-container")) return;
-    event.preventDefault();
-    this.plugin.openRelationModal();
   }
 
   private viewKey(centerPath: string): string {
@@ -398,7 +686,9 @@ export class KmbFocusView extends ItemView {
     const token = this.renderToken;
 
     const content = this.contentEl;
+    this.suppressInlineBlur = true;
     content.empty();
+    this.suppressInlineBlur = false;
     content.addClass("kmb-view");
     this.resetCanvasRefs();
     const rootEl = createDiv("kmb-root");
@@ -472,6 +762,15 @@ export class KmbFocusView extends ItemView {
     }
     for (const path of [...this.selectedPaths]) {
       if (!graph.has(path)) this.selectedPaths.delete(path);
+    }
+    if (this.selectionAnchorPath && !this.selectedPaths.has(this.selectionAnchorPath)) {
+      this.selectionAnchorPath =
+        this.selectedPaths.size > 0
+          ? [...this.selectedPaths][this.selectedPaths.size - 1]
+          : null;
+    }
+    if (this.inlineEdit && !graph.has(this.inlineEdit.path)) {
+      this.inlineEdit = null;
     }
     const linkItems = this.mode === "focus" ? this.plugin.getLinkZoneItems(model.center) : [];
 
@@ -568,6 +867,7 @@ export class KmbFocusView extends ItemView {
       // 会把尚未对齐的 scroll（通常是 0,0）误当成“上次已对齐的滚动位置”而恢复。
       this.centeredKey = key;
     });
+    if (this.inlineEdit) this.focusInlineInput(false);
   }
 
   /** 视图从隐藏 / 零尺寸恢复可见，或首次拿到尺寸时，补做一次预期的视口对准。 */
@@ -650,9 +950,7 @@ export class KmbFocusView extends ItemView {
     const top = createDiv("kmb-top");
     const left = createDiv("kmb-top-left");
     left.append(this.buildBreadcrumb(model));
-    const searchRow = createDiv("kmb-search-row");
-    searchRow.append(this.buildSearch(), this.buildAddButton());
-    left.append(searchRow);
+    left.append(this.buildSearch());
 
     const rail = createDiv("kmb-side-rail");
     const centerNav = this.buildCenterNav();
@@ -673,6 +971,7 @@ export class KmbFocusView extends ItemView {
       rail.append(issuesButton);
       left.append(issuesPanel);
     }
+    rail.append(this.buildShortcutHelp());
     rail.append(this.buildMoreControls());
     top.append(left, rail);
     return top;
@@ -952,17 +1251,47 @@ export class KmbFocusView extends ItemView {
 
   /** 右侧「…」按钮：鼠标移入 / 键盘聚焦时展开缩放与层级。 */
   private buildMoreControls(): HTMLElement {
-    const wrap = createDiv("kmb-more");
-    const trigger = createButton("kmb-rail-btn kmb-more-btn", "");
-    trigger.title = "缩放与层级";
-    trigger.setAttribute("aria-label", "缩放与层级");
-    trigger.setAttribute("aria-haspopup", "true");
-    trigger.setAttribute("aria-expanded", "false");
-    setIcon(trigger, "more-horizontal");
-
     const panel = createDiv("kmb-more-panel");
     panel.append(this.buildZoomControls());
     if (this.mode === "global") panel.append(this.buildLevelSwitch());
+    return this.buildHoverPopover("more-horizontal", "缩放与层级", panel);
+  }
+
+  private buildShortcutHelp(): HTMLElement {
+    const panel = createDiv("kmb-more-panel kmb-shortcut-panel");
+    const list = createDiv("kmb-shortcut-list");
+    const shortcuts: { keys: string; desc: string }[] = [
+      { keys: "F1", desc: "新建子节点（连续按继续新建）" },
+      { keys: "F2", desc: "重命名选中节点" },
+      { keys: "Enter", desc: "提交节点名称" },
+      { keys: "Esc", desc: "取消命名 / 收起" },
+      { keys: "↑ ↓ ← →", desc: "移动选中节点" },
+      { keys: "/", desc: "搜索标题 / 别名" },
+      { keys: "Shift + 单击", desc: "多选节点" },
+      { keys: "Ctrl/Cmd + 单击", desc: "新标签页打开" },
+      { keys: "Ctrl/Cmd + Alt/Option + 单击", desc: "右侧分屏打开" },
+      { keys: "双击", desc: "设为中心" },
+    ];
+    for (const shortcut of shortcuts) {
+      const row = createDiv("kmb-shortcut-row");
+      const keys = document.createElement("kbd");
+      keys.className = "kmb-shortcut-keys";
+      keys.textContent = shortcut.keys;
+      row.append(keys, createDiv("kmb-shortcut-desc", shortcut.desc));
+      list.append(row);
+    }
+    panel.append(list);
+    return this.buildHoverPopover("keyboard", "快捷键", panel);
+  }
+
+  private buildHoverPopover(icon: string, label: string, panel: HTMLElement): HTMLElement {
+    const wrap = createDiv("kmb-more");
+    const trigger = createButton("kmb-rail-btn kmb-more-btn", "");
+    trigger.title = label;
+    trigger.setAttribute("aria-label", label);
+    trigger.setAttribute("aria-haspopup", "true");
+    trigger.setAttribute("aria-expanded", "false");
+    setIcon(trigger, icon);
     wrap.append(trigger, panel);
 
     const setExpanded = (expanded: boolean): void => {
@@ -981,16 +1310,6 @@ export class KmbFocusView extends ItemView {
       if (active instanceof HTMLElement && wrap.contains(active)) active.blur();
     });
     return wrap;
-  }
-
-  private buildAddButton(): HTMLElement {
-    const button = createButton("kmb-add-pill", "＋ 新建 / 关联");
-    button.title = "新建 / 关联（F1）";
-    button.setAttribute("aria-label", "新建 / 关联");
-    button.addEventListener("click", () => {
-      this.plugin.openRelationModal();
-    });
-    return button;
   }
 
   private buildCenterNav(): HTMLElement | null {
@@ -1117,14 +1436,18 @@ export class KmbFocusView extends ItemView {
     return this.measureCtx.measureText(title).width;
   }
 
-  private nodeSizeFor(title: string, isRoot: boolean): NodeSize {
-    return nodeSizeFromTextWidth(this.measureTextWidth(title, isRoot), isRoot);
+  private nodeSizeFor(title: string, isRoot: boolean, path?: string): NodeSize {
+    const size = nodeSizeFromTextWidth(this.measureTextWidth(title, isRoot), isRoot);
+    if (path && this.inlineEdit?.path === path) {
+      return { width: inlineNodeWidth(isRoot), height: size.height };
+    }
+    return size;
   }
 
   private buildFocusCanvas(model: FocusModel, linkItems: NativeLinkEntry[]): CanvasBuild {
     const graph = this.plugin.graph;
     const nodeWidth = (path: string, isRoot = false, extra = 0): number =>
-      this.nodeSizeFor(graph.get(path)?.title ?? path, isRoot).width + extra;
+      this.nodeSizeFor(graph.get(path)?.title ?? path, isRoot, path).width + extra;
     const centerWidth = nodeWidth(model.center, true);
     const parentWidth = model.parent ? nodeWidth(model.parent) : 0;
     const widestSibling = model.siblings.reduce(
@@ -1229,12 +1552,13 @@ export class KmbFocusView extends ItemView {
       }
     }
     const maxDepth = effectiveLevel === "all" ? Number.POSITIVE_INFINITY : effectiveLevel;
+    this.globalEffectiveMaxDepth = maxDepth;
     // 根 / 中心不可折叠：它至少会显示直接子节点（含根共 2 层）。
     this.collapsedNodes.delete(centerPath);
     const layout = buildGlobalLayout(graph, centerPath, {
       maxDepth,
       collapsed: this.collapsedNodes,
-      measureNodeSize: (title, depth) => this.nodeSizeFor(title, depth === 0),
+      measureNodeSize: (title, depth, path) => this.nodeSizeFor(title, depth === 0, path),
     });
     const mapEl = createDiv("kmb-global-map kmb-canvas");
     mapEl.style.width = `${layout.width}px`;
@@ -1414,10 +1738,48 @@ export class KmbFocusView extends ItemView {
       badge.setAttribute("aria-hidden", "true");
       button.append(badge);
     }
-    const label = document.createElement("span");
-    label.className = "kmb-node-label";
-    label.textContent = node?.title ?? path;
-    button.append(label);
+    const editingState = this.inlineEdit?.path === path ? this.inlineEdit : null;
+    let editingInput: HTMLInputElement | null = null;
+    if (editingState) {
+      button.addClass("is-inline-editing");
+      const input = document.createElement("input");
+      input.type = "text";
+      input.className = "kmb-node-input";
+      input.value = editingState.value;
+      input.placeholder = editingState.originalTitle;
+      input.spellcheck = false;
+      input.autocomplete = "off";
+      input.setAttribute("aria-label", "节点名称");
+      input.addEventListener("input", () => {
+        if (this.inlineEdit === editingState) editingState.value = input.value;
+      });
+      input.addEventListener("keydown", (event) => {
+        if (event.isComposing || event.keyCode === 229) return;
+        if (event.key === "Enter") {
+          event.preventDefault();
+          event.stopPropagation();
+          void this.commitInlineEdit(true);
+        } else if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          this.cancelInlineEdit();
+        }
+      });
+      input.addEventListener("click", (event) => event.stopPropagation());
+      input.addEventListener("dblclick", (event) => event.stopPropagation());
+      input.addEventListener("blur", () => {
+        if (this.suppressInlineBlur) return;
+        if (this.inlineEdit !== editingState || !input.isConnected) return;
+        void this.commitInlineEdit(false);
+      });
+      button.append(input);
+      editingInput = input;
+    } else {
+      const label = document.createElement("span");
+      label.className = "kmb-node-label";
+      label.textContent = node?.title ?? path;
+      button.append(label);
+    }
     const directionText =
       kind === "link" && direction ? `\n${NATIVE_LINK_DIRECTION_LABEL[direction]}` : "";
     if (this.selectedPaths.has(path)) button.addClass("is-selected");
@@ -1431,7 +1793,7 @@ export class KmbFocusView extends ItemView {
     }
     // 链接区节点只用于跳转；当前中心、根及它的祖先不可拖（会把中心卷走）；其余结构节点可拖整棵子树。
     const draggable =
-      kind !== "link" && (draggableOverride ?? this.canDragSubtree(path));
+      !editingState && kind !== "link" && (draggableOverride ?? this.canDragSubtree(path));
     button.draggable = draggable;
     if (draggable) button.addClass("is-draggable");
 
@@ -1444,6 +1806,12 @@ export class KmbFocusView extends ItemView {
     button.title = `${path}${directionText}${issueText}\n${NODE_OPEN_HINT}`;
 
     button.addEventListener("click", (event) => {
+      if (editingInput) {
+        event.preventDefault();
+        event.stopPropagation();
+        editingInput.focus();
+        return;
+      }
       if (event.detail > 1) return;
       const action = resolveNodeClickAction(event);
       if (action === "select") {
@@ -1453,12 +1821,19 @@ export class KmbFocusView extends ItemView {
       }
       if (action !== "reuse") event.preventDefault();
       this.selectedPaths = new Set([path]);
+      this.selectionAnchorPath = path;
       this.updateSelection();
       void this.plugin.openNode(path, action);
     });
     button.addEventListener("dblclick", (event) => {
+      if (editingInput) {
+        event.preventDefault();
+        event.stopPropagation();
+        return;
+      }
       event.preventDefault();
       this.selectedPaths = new Set([path]);
+      this.selectionAnchorPath = path;
       void this.plugin.setCenter(path);
     });
     button.addEventListener("contextmenu", (event) => {
@@ -1467,6 +1842,7 @@ export class KmbFocusView extends ItemView {
       this.openNodeMenu(event, path);
     });
     button.addEventListener("auxclick", (event) => {
+      if (editingInput) return;
       if (event.button !== 1) return;
       event.preventDefault();
       void this.plugin.openNode(path, "new-tab");
@@ -1554,8 +1930,18 @@ export class KmbFocusView extends ItemView {
   }
 
   private toggleSelectedPath(path: string): void {
-    if (this.selectedPaths.has(path)) this.selectedPaths.delete(path);
-    else this.selectedPaths.add(path);
+    if (this.selectedPaths.has(path)) {
+      this.selectedPaths.delete(path);
+      if (this.selectionAnchorPath === path) {
+        this.selectionAnchorPath =
+          this.selectedPaths.size > 0
+            ? [...this.selectedPaths][this.selectedPaths.size - 1]
+            : null;
+      }
+    } else {
+      this.selectedPaths.add(path);
+      this.selectionAnchorPath = path;
+    }
     this.updateSelection();
   }
 
@@ -1598,6 +1984,7 @@ export class KmbFocusView extends ItemView {
   private openNodeMenu(event: MouseEvent, path: string, fromTray = false): void {
     if (!this.selectedPaths.has(path)) {
       this.selectedPaths = new Set([path]);
+      this.selectionAnchorPath = fromTray ? null : path;
       this.updateSelection();
     }
     const targets = [...this.selectedPaths];
@@ -2137,6 +2524,7 @@ export class KmbFocusView extends ItemView {
           event.preventDefault();
           event.stopPropagation();
           this.selectedPaths = new Set([path]);
+          this.selectionAnchorPath = null;
           this.updateSelection();
           this.openNodeMenu(event, path, true);
         });

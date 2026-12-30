@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   estimateTextWidth,
+  inlineNodeWidth,
   nodeMetrics,
   nodeSizeFromTextWidth,
   nodeSizeForTitle,
@@ -34,5 +35,10 @@ describe("紧凑节点尺寸", () => {
     const rootTextWidth = estimateTextWidth(title, 17);
     expect(nodeSizeForTitle(title, false).width).toBe(Math.ceil(normalTextWidth) + 16);
     expect(nodeSizeForTitle(title, true).width).toBe(Math.ceil(rootTextWidth) + 22);
+  });
+
+  it("内联命名时的最小节点宽度与输入框、内边距保持一致", () => {
+    expect(inlineNodeWidth(false)).toBe(124);
+    expect(inlineNodeWidth(true)).toBe(130);
   });
 });
